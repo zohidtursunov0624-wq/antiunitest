@@ -19,13 +19,16 @@ def build_checkout_urls(user: Dict[str, Any], base_url: str) -> Dict[str, Any]:
     cfg = get_settings(include_secrets=False)
     price_uzs = int(cfg.get("price_uzs") or 24990)
     amount_tiyin = price_uzs * 100
-    test_mode = cfg.get("payment_test_mode", "true").lower() == "true"
+    test_mode = cfg.get("payment_test_mode", "false").lower() == "true"
 
     user_id = str(user["id"])
     return_url = base_url.rstrip("/") + "/?paid=1"
 
     click_ready = bool(cfg.get("click_service_id") and cfg.get("click_merchant_id")) and not test_mode
     payme_ready = bool(cfg.get("payme_merchant_id")) and not test_mode
+
+    click_url = ""
+    payme_url = ""
 
     if click_ready:
         q = urllib.parse.urlencode(
@@ -38,22 +41,125 @@ def build_checkout_urls(user: Dict[str, Any], base_url: str) -> Dict[str, Any]:
             }
         )
         click_url = f"https://my.click.uz/services/pay?{q}"
-    else:
+    elif test_mode:
         click_url = f"{base_url.rstrip('/')}/api/payments/sandbox-ui?provider=click&user_id={user_id}"
 
     if payme_ready:
         payme_params = f"m={cfg['payme_merchant_id']};ac.user_id={user_id};a={amount_tiyin};c={return_url}"
         b64 = base64.b64encode(payme_params.encode("utf-8")).decode("ascii")
         payme_url = f"https://checkout.paycom.uz/{b64}"
-    else:
+    elif test_mode:
         payme_url = f"{base_url.rstrip('/')}/api/payments/sandbox-ui?provider=payme&user_id={user_id}"
+
+    db = get_db()
+    try:
+        latest_req = db.fetchone(
+            "SELECT id, status, admin_note, created_at FROM payment_requests WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+            (user["id"],),
+        )
+    finally:
+        db.close()
 
     return {
         "price_uzs": price_uzs,
-        "test_mode": not (click_ready or payme_ready),
+        "card_number": cfg.get("card_number") or "9860 1201 1250 9787",
+        "card_holder": cfg.get("card_holder") or "Zohidjon Tursunov",
+        "support_telegram": cfg.get("support_telegram") or "",
+        "click_enabled": bool(click_url),
+        "payme_enabled": bool(payme_url),
         "click_url": click_url,
         "payme_url": payme_url,
+        "latest_request": latest_req,
     }
+
+
+def submit_payment_receipt(user_id: int, receipt_data_url: str, sender_note: str) -> Tuple[bool, str]:
+    if not receipt_data_url or not receipt_data_url.startswith("data:"):
+        return False, "Iltimos, to'lov cheki rasmini (skrinshotini) tanlang."
+    if len(receipt_data_url) > 6 * 1024 * 1024:
+        return False, "Chek rasmi hajmi juda katta."
+
+    cfg = get_settings(include_secrets=False)
+    price_uzs = int(cfg.get("price_uzs") or 24990)
+    now = int(time.time())
+
+    with DB_LOCK:
+        db = get_db()
+        try:
+            user = db.fetchone("SELECT id, is_paid FROM users WHERE id = ?", (user_id,))
+            if not user:
+                return False, "Foydalanuvchi topilmadi."
+            if user["is_paid"]:
+                return True, "Sizda Premium kirish allaqachon faol!"
+
+            pending = db.fetchone(
+                "SELECT id FROM payment_requests WHERE user_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1",
+                (user_id,),
+            )
+            if pending:
+                db.execute(
+                    "UPDATE payment_requests SET receipt_data_url = ?, sender_note = ?, created_at = ? WHERE id = ?",
+                    (receipt_data_url, sender_note.strip()[:200], now, pending["id"]),
+                )
+            else:
+                db.execute(
+                    """
+                    INSERT INTO payment_requests (user_id, amount_uzs, sender_note, receipt_data_url, status, created_at)
+                    VALUES (?, ?, ?, ?, 'pending', ?)
+                    """,
+                    (user_id, price_uzs, sender_note.strip()[:200], receipt_data_url, now),
+                )
+            db.commit()
+            return True, "To'lov chekingiz adminga yuborildi! Tasdiqlanishi bilan Premium avtomatik yoqiladi."
+        finally:
+            db.close()
+
+
+def review_payment_receipt(request_id: int, action: str, admin_note: str = "") -> Tuple[bool, str]:
+    now = int(time.time())
+    now_ms = _now_ms()
+    with DB_LOCK:
+        db = get_db()
+        try:
+            req = db.fetchone("SELECT * FROM payment_requests WHERE id = ?", (request_id,))
+            if not req:
+                return False, "So'rov topilmadi."
+
+            if action == "approve":
+                db.execute(
+                    "UPDATE payment_requests SET status = 'approved', admin_note = ?, reviewed_at = ? WHERE id = ?",
+                    (admin_note.strip(), now, request_id),
+                )
+                db.execute(
+                    "UPDATE users SET is_paid = 1, paid_at = ? WHERE id = ?",
+                    (now, req["user_id"]),
+                )
+                if req["status"] != "approved":
+                    db.execute(
+                        """
+                        INSERT INTO transactions (provider, external_id, user_id, amount_tiyin, state, create_time, perform_time, raw_json)
+                        VALUES ('karta_otkazma', ?, ?, ?, 2, ?, ?, ?)
+                        """,
+                        (
+                            f"receipt_{request_id}",
+                            req["user_id"],
+                            int(req["amount_uzs"]) * 100,
+                            now_ms,
+                            now_ms,
+                            json.dumps({"request_id": request_id, "note": req["sender_note"]}, ensure_ascii=False),
+                        ),
+                    )
+                db.commit()
+                return True, "To'lov tasdiqlandi va talabaga Premium yoqildi!"
+
+            db.execute(
+                "UPDATE payment_requests SET status = 'rejected', admin_note = ?, reviewed_at = ? WHERE id = ?",
+                (admin_note.strip() or "Chek tasdiqlanmadi", now, request_id),
+            )
+            db.commit()
+            return True, "To'lov cheki rad etildi."
+        finally:
+            db.close()
 
 
 def handle_click_webhook(params: Dict[str, Any], expected_action: int) -> Dict[str, Any]:

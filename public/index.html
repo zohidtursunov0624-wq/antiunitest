@@ -412,9 +412,40 @@
         </div>
       </div>
 
+      <!-- PENDING PAYMENT RECEIPTS (TOP PRIORITY FOR ADMIN) -->
+      <div class="card" style="border-color:var(--amber)">
+        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; flex-wrap:wrap; gap:8px">
+          <h3 style="font-size:16px; font-weight:800">📩 Kelgan To'lov Cheklari (Karta o'tkazmalari)</h3>
+          <span class="badge badge-amber" id="admPendingBadge">0 ta kutilmoqda</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ID / Vaqt</th>
+                <th>Talaba</th>
+                <th>Summa / Izoh</th>
+                <th>Chek (Skrinshot)</th>
+                <th>Holat</th>
+                <th>Amal</th>
+              </tr>
+            </thead>
+            <tbody id="admReceiptsTable"></tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="card">
-        <h3 style="font-size:16px; font-weight:800; margin-bottom:14px">⚙️ Narx (24,990 so'm) va Click / Payme Merchant Sozlamalari</h3>
+        <h3 style="font-size:16px; font-weight:800; margin-bottom:14px">⚙️ Karta (`9860...`), Narx (24,990 so'm) va Merchant Sozlamalari</h3>
         <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap:12px">
+          <div>
+            <label class="label">Plastik karta raqami (Humo / Uzcard)</label>
+            <input class="input" id="admCfgCardNum" placeholder="9860 1201 1250 9787" />
+          </div>
+          <div>
+            <label class="label">Karta egasi (Ism Familiya)</label>
+            <input class="input" id="admCfgCardHolder" placeholder="Zohidjon Tursunov" />
+          </div>
           <div>
             <label class="label">Platforma nomi</label>
             <input class="input" id="admCfgName" />
@@ -428,10 +459,10 @@
             <input class="input" type="number" id="admCfgDemo" />
           </div>
           <div>
-            <label class="label">To'lov rejimi</label>
+            <label class="label">Avtomat Merchant rejimi (ixtiyoriy)</label>
             <select class="select" id="admCfgTestMode">
-              <option value="true">🧪 Test (Sandbox) rejimi — sinov uchun</option>
-              <option value="false">🟢 Haqiqiy Click / Payme Merchant (Production)</option>
+              <option value="false">💳 Faqat Karta o'tkazma (+ tayyor Merchant bo'lsa)</option>
+              <option value="true">🧪 Test (Sandbox) tugmalarini ham ko'rsatish</option>
             </select>
           </div>
           <div>
@@ -622,42 +653,73 @@
   </div>
 
   <!-- ================================================================ -->
-  <!-- MODAL 3: ONE-TIME PAYMENT (24,990 SO'M • CLICK / PAYME / PROMO)  -->
+  <!-- MODAL 3: ONE-TIME PAYMENT (24,990 SO'M • KARTA + CHEK / PROMO)   -->
   <!-- ================================================================ -->
   <div id="modalPay" class="modal-backdrop hidden">
-    <div class="modal-box" style="max-width:480px">
+    <div class="modal-box" style="max-width:510px">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px">
         <span class="badge badge-amber">💎 BIR MARTALIK TO'LOV</span>
         <button class="btn btn-outline" id="btnClosePay">✕</button>
       </div>
 
-      <h3 style="font-size:21px; font-weight:800; margin-bottom:6px">To'liq Premium Kirishni Ochish</h3>
-      <p style="font-size:13px; color:var(--muted); margin-bottom:14px">
-        Har oy obuna yo'q! Atigi bir marta to'lab, barcha bazalar va shaxsiy baza yuklashdan cheksiz foydalaning:
+      <h3 style="font-size:20px; font-weight:800; margin-bottom:4px">To'liq Premium Kirishni Ochish</h3>
+      <p style="font-size:12.5px; color:var(--muted); margin-bottom:12px">
+        Har oy obuna yo'q! Bir marta to'lab, cheksiz shaxsiy baza yuklash, barcha mavzular, 🏆 Reyting va 50 talik Imtihon simulyatorini oching.
       </p>
 
-      <div style="background:var(--bg); border:1px solid var(--border); border-radius:14px; padding:14px; font-size:13px; display:flex; flex-direction:column; gap:7px; margin-bottom:16px">
-        <div>✅ <b>Cheksiz shaxsiy baza yuklash</b> (.docx, .txt, Hemis, MyTest)</div>
-        <div>✅ <b>Avtomatik mavzulashtirish</b> va barcha bo'limlarga kirish</div>
-        <div>✅ <b>Barcha Rasmiy bazalar</b> + 🏆 Reytingda to'liq ishtirok</div>
-        <div>✅ <b>25 va 50 talik Real Imtihon Simulyatori</b> va xatolar tahlili</div>
+      <!-- Live Pending / Rejected Receipt Status Banner -->
+      <div id="payReqStatusBanner" class="hidden" style="margin-bottom:12px; padding:12px 14px; border-radius:12px; font-size:13px"></div>
+
+      <!-- STEP 1: BANK CARD BOX -->
+      <div style="background:linear-gradient(135deg, rgba(59,130,246,0.18), rgba(16,185,129,0.14)); border:1px solid var(--primary); border-radius:16px; padding:16px; margin-bottom:14px">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
+          <span class="badge badge-primary">1-QADAM: KARTAGA O'TKAZING</span>
+          <span style="font-size:18px; font-weight:900; color:var(--green)" id="payPriceLabel">24,990 so'm</span>
+        </div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; background:var(--bg); border:1px solid var(--border); border-radius:12px; padding:10px 13px; margin-bottom:8px">
+          <div style="font-size:18px; font-weight:900; letter-spacing:0.04em; font-family:monospace" id="uiCardNumber">9860 1201 1250 9787</div>
+          <button class="btn btn-primary" style="padding:6px 12px; font-size:12px" id="btnCopyCard">📋 Nusxalash</button>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; font-size:13px">
+          <span style="color:var(--muted)">Karta egasi:</span>
+          <b id="uiCardHolder" style="font-size:14px">Zohidjon Tursunov</b>
+        </div>
+        <div style="font-size:11.5px; color:var(--muted); margin-top:6px">
+          Click, Payme, Uzum Bank, Paynet yoki istalgan bank ilovasidan yuqoridagi kartaga o'tkazib, chek skrinshotini pastga yuklang:
+        </div>
       </div>
 
-      <div style="text-align:center; margin-bottom:16px">
-        <div style="font-size:12px; color:var(--muted)">Bir martalik to'lov narxi:</div>
-        <div style="font-size:32px; font-weight:900; color:var(--green)" id="payPriceLabel">24,990 so'm</div>
+      <!-- STEP 2: UPLOAD RECEIPT SCREENSHOT -->
+      <div style="background:var(--bg); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:14px; display:flex; flex-direction:column; gap:10px">
+        <div style="font-size:12.5px; font-weight:800">2-QADAM: TO'LOV CHEKINI (SKRINSHOT) YUBORING</div>
+
+        <label style="display:flex; align-items:center; justify-content:center; gap:8px; border:1.5px dashed var(--border); border-radius:11px; padding:12px; cursor:pointer; background:var(--card)" id="lblReceiptPick">
+          <span style="font-size:18px">📷</span>
+          <span style="font-size:13px; font-weight:600" id="txtReceiptFile">Chek rasmini (skrinshot) tanlang...</span>
+          <input type="file" id="inpReceiptFile" accept="image/*" class="hidden" />
+        </label>
+
+        <img id="imgReceiptPreview" class="hidden" style="max-height:140px; object-fit:contain; border-radius:10px; border:1px solid var(--border)" alt="Chek" />
+
+        <input class="input" id="inpReceiptNote" placeholder="Izoh: kimning kartasidan o'tkazildi (ixtiyoriy)" />
+
+        <button class="btn btn-green btn-lg" id="btnSubmitReceipt">✅ To'lov chekini yuborish</button>
       </div>
 
-      <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-bottom:16px">
-        <a id="lnkPayClick" href="#" class="btn btn-primary btn-lg" style="text-decoration:none; background:#0077ff">
-          💳 CLICK orqali
+      <!-- OPTIONAL AUTOMATIC CLICK / PAYME (Shown only when merchant keys are configured) -->
+      <div id="autoMerchantsBox" class="hidden" style="display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-bottom:14px">
+        <a id="lnkPayClick" href="#" class="btn btn-primary btn-lg hidden" style="text-decoration:none; background:#0077ff">
+          💳 CLICK Avto
         </a>
-        <a id="lnkPayPayme" href="#" class="btn btn-primary btn-lg" style="text-decoration:none; background:#14b8a6">
-          💳 Payme orqali
+        <a id="lnkPayPayme" href="#" class="btn btn-primary btn-lg hidden" style="text-decoration:none; background:#14b8a6">
+          💳 Payme Avto
         </a>
       </div>
 
-      <div style="border-top:1px solid var(--border); padding-top:14px">
+      <!-- PROMO CODE -->
+      <div style="border-top:1px solid var(--border); padding-top:12px">
         <label class="label">Aktivatsiya yoki Promo-kodingiz bormi?</label>
         <div style="display:flex; gap:8px">
           <input class="input" id="inpPromoRedeem" placeholder="Kodni kiriting..." />
@@ -665,6 +727,17 @@
         </div>
         <div id="promoMsg" style="font-size:12.5px; margin-top:6px"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- MODAL 4: ADMIN RECEIPT ZOOM PREVIEW -->
+  <div id="modalReceiptZoom" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width:560px; text-align:center">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px">
+        <h4 style="font-size:15px; font-weight:800" id="zoomReceiptTitle">To'lov cheki</h4>
+        <button class="btn btn-outline" id="btnCloseZoom">✕</button>
+      </div>
+      <img id="zoomReceiptImg" style="max-width:100%; max-height:74vh; border-radius:12px; border:1px solid var(--border)" alt="Receipt" />
     </div>
   </div>
 

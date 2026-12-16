@@ -107,12 +107,17 @@
   // ------------------------------------------------------------------
   // App Initialization & Config
   // ------------------------------------------------------------------
+  let pendingReceiptsCount = 0;
+  let pendingReceiptDataUrl = "";
+  let payPollTimer = null;
+
   async function bootApp() {
     initTheme();
     const { data } = await api("/api/config");
     if (data.ok) {
       appSettings = data.settings || appSettings;
       currentUser = data.user || null;
+      pendingReceiptsCount = Number(data.pending_receipts_count || 0);
       if (!currentUser && authToken) {
         authToken = "";
         localStorage.removeItem(TOKEN_KEY);
@@ -121,7 +126,6 @@
     applyBrandingAndAuthUI();
     await Promise.all([loadLibraryDecks(), loadHomeLeaderboard()]);
 
-    // Check URL params (?paid=1 or ?share=CODE)
     const params = new URLSearchParams(window.location.search);
     if (params.get("paid") === "1") {
       showToast("🎉 Tabriklaymiz! To'liq Premium kirish muvaffaqiyatli faollashtirildi!");
@@ -147,7 +151,14 @@
     $("btnNavUpgrade").textContent = `💎 ${priceFmt} • Ochish`;
     $("btnHeroBuy").classList.toggle("hidden", isPaid);
     $("btnHeroBuy").textContent = `💎 To'liq kirish (${priceFmt})`;
-    $("btnNavAdmin").classList.toggle("hidden", !(currentUser && currentUser.is_admin));
+
+    const isAdmin = Boolean(currentUser && currentUser.is_admin);
+    $("btnNavAdmin").classList.toggle("hidden", !isAdmin);
+    if (isAdmin) {
+      $("btnNavAdmin").textContent = pendingReceiptsCount > 0
+        ? `🛡 Admin (${pendingReceiptsCount} chek!)`
+        : "🛡 Admin";
+    }
 
     if (currentUser) {
       $("btnNavAuth").textContent = `👤 ${currentUser.full_name} (Chiqish)`;
@@ -1172,23 +1183,144 @@
   }
 
   // ------------------------------------------------------------------
-  // Payment Modal (Click / Payme / Promo)
+  // Payment Modal (Card Transfer 9860... + Receipt Upload + Auto Poll + Promo)
   // ------------------------------------------------------------------
+  function renderPayRequestBanner(reqObj) {
+    const b = $("payReqStatusBanner");
+    if (!reqObj) {
+      b.classList.add("hidden");
+      return;
+    }
+    if (reqObj.status === "pending") {
+      b.classList.remove("hidden");
+      b.style.background = "var(--amber-soft)";
+      b.style.border = "1px solid var(--amber)";
+      b.innerHTML = `<b>⏳ Chekingiz yuborilgan va ko'rib chiqilmoqda!</b><br><span style="font-size:12px">Admin tasdiqlashi bilan shu sahifaning o'zida Premium avtomatik yonadi (yangilash shart emas).</span>`;
+      startPaymentStatusPoll();
+    } else if (reqObj.status === "rejected") {
+      b.classList.remove("hidden");
+      b.style.background = "var(--rose-soft)";
+      b.style.border = "1px solid var(--rose)";
+      b.innerHTML = `<b style="color:var(--rose)">✕ Oldingi chek tasdiqlanmadi:</b> ${esc(reqObj.admin_note || "Iltimos, to'g'ri to'lov chekini qayta yuklang.")}`;
+    } else {
+      b.classList.add("hidden");
+    }
+  }
+
+  function startPaymentStatusPoll() {
+    clearInterval(payPollTimer);
+    payPollTimer = setInterval(async () => {
+      if (!currentUser || currentUser.is_paid) {
+        clearInterval(payPollTimer);
+        return;
+      }
+      const { data } = await api("/api/payments/my-status");
+      if (!data.ok) return;
+      if (data.is_paid) {
+        clearInterval(payPollTimer);
+        currentUser.is_paid = 1;
+        applyBrandingAndAuthUI();
+        $("modalPay").classList.add("hidden");
+        showToast("🎉 To'lovingiz tasdiqlandi! To'liq Premium kirish ochildi!");
+        if (activeDeckData) openDeck(activeDeckData.deck.id);
+      } else if (data.latest_request && data.latest_request.status === "rejected") {
+        clearInterval(payPollTimer);
+        renderPayRequestBanner(data.latest_request);
+      }
+    }, 8000);
+  }
+
   async function openPayModal() {
     if (!currentUser) {
       openAuthModal(true);
-      showToast("To'lov qilishdan oldin telefon raqamingiz bilan ro'yxatdan o'ting!");
+      showToast("To'lov qilishdan oldin ism va telefoningiz bilan 3 soniyada ro'yxatdan o'ting!");
       return;
     }
     $("promoMsg").textContent = "";
+    pendingReceiptDataUrl = "";
+    $("inpReceiptFile").value = "";
+    $("txtReceiptFile").textContent = "Chek rasmini (skrinshot) tanlang...";
+    $("imgReceiptPreview").classList.add("hidden");
+    $("uiCardNumber").textContent = appSettings.card_number || "9860 1201 1250 9787";
+    $("uiCardHolder").textContent = appSettings.card_holder || "Zohidjon Tursunov";
     $("modalPay").classList.remove("hidden");
 
     const { data } = await api("/api/payments/checkout");
     if (data.ok) {
       $("payPriceLabel").textContent = fmtUzs(data.price_uzs);
-      $("lnkPayClick").href = data.click_url;
-      $("lnkPayPayme").href = data.payme_url;
+      $("uiCardNumber").textContent = data.card_number || "9860 1201 1250 9787";
+      $("uiCardHolder").textContent = data.card_holder || "Zohidjon Tursunov";
+      renderPayRequestBanner(data.latest_request);
+
+      const showAutoBox = Boolean(data.click_enabled || data.payme_enabled);
+      $("autoMerchantsBox").classList.toggle("hidden", !showAutoBox);
+      $("lnkPayClick").classList.toggle("hidden", !data.click_enabled);
+      $("lnkPayPayme").classList.toggle("hidden", !data.payme_enabled);
+      if (data.click_enabled) $("lnkPayClick").href = data.click_url;
+      if (data.payme_enabled) $("lnkPayPayme").href = data.payme_url;
     }
+  }
+
+  function compressReceiptImage(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Rasmni o'qib bo'lmadi"));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => resolve(reader.result);
+        img.onload = () => {
+          const maxDim = 1000;
+          let w = img.width;
+          let h = img.height;
+          if (w > maxDim || h > maxDim) {
+            if (w > h) {
+              h = Math.round((h * maxDim) / w);
+              w = maxDim;
+            } else {
+              w = Math.round((w * maxDim) / h);
+              h = maxDim;
+            }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL("image/jpeg", 0.78));
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function submitReceiptToAdmin() {
+    if (!pendingReceiptDataUrl) {
+      showToast("📷 Iltimos, avval to'lov cheki rasmini (skrinshotini) tanlang!");
+      return;
+    }
+    const btn = $("btnSubmitReceipt");
+    btn.disabled = true;
+    btn.textContent = "⏳ Yuborilmoqda...";
+
+    const { data } = await api("/api/payments/receipt", {
+      method: "POST",
+      body: JSON.stringify({
+        receipt_data_url: pendingReceiptDataUrl,
+        sender_note: $("inpReceiptNote").value.trim(),
+      }),
+    });
+
+    btn.disabled = false;
+    btn.textContent = "✅ To'lov chekini yuborish";
+
+    if (!data.ok) {
+      showToast(data.error || data.message || "Xatolik yuz berdi");
+      return;
+    }
+
+    showToast("✅ Chekingiz yuborildi! Admin tekshirishi bilan Premium avtomatik yonadi.");
+    renderPayRequestBanner({ status: "pending" });
   }
 
   async function redeemPromo() {
@@ -1222,22 +1354,87 @@
       return;
     }
 
+    pendingReceiptsCount = Number(data.stats.pending_receipts || 0);
+    applyBrandingAndAuthUI();
+
     $("admTotalUsers").textContent = data.stats.total_users;
     $("admPaidUsers").textContent = data.stats.paid_users;
     $("admRevenue").textContent = fmtUzs(data.stats.revenue_uzs);
     $("admTotalDecks").textContent = data.stats.total_decks;
+    $("admPendingBadge").textContent = `${pendingReceiptsCount} ta kutilmoqda`;
 
     const s = data.settings || {};
+    $("admCfgCardNum").value = s.card_number || "9860 1201 1250 9787";
+    $("admCfgCardHolder").value = s.card_holder || "Zohidjon Tursunov";
     $("admCfgName").value = s.platform_name || "AntiUniTest";
     $("admCfgPrice").value = s.price_uzs || "24990";
     $("admCfgDemo").value = s.free_demo_limit || "15";
-    $("admCfgTestMode").value = s.payment_test_mode || "true";
+    $("admCfgTestMode").value = s.payment_test_mode || "false";
     $("admClickService").value = s.click_service_id || "";
     $("admClickMerchant").value = s.click_merchant_id || "";
     $("admClickSecret").value = s.click_secret_key || "";
     $("admPaymeMerchant").value = s.payme_merchant_id || "";
     $("admPaymeSecret").value = s.payme_secret_key || "";
     $("admSupportTg").value = s.support_telegram || "";
+
+    // Render Incoming Receipts Table
+    const reqs = data.payment_requests || [];
+    $("admReceiptsTable").innerHTML = reqs.map(r => {
+      const dt = new Date((r.created_at || 0) * 1000).toLocaleString("uz-UZ");
+      const statusBadge = r.status === "pending"
+        ? '<span class="badge badge-amber">⏳ Kutilmoqda</span>'
+        : r.status === "approved"
+        ? '<span class="badge badge-green">✓ Tasdiqlangan</span>'
+        : '<span class="badge badge-rose">✕ Rad etilgan</span>';
+
+      return `
+        <tr style="${r.status === "pending" ? "background:var(--amber-soft)" : ""}">
+          <td><b>#${r.id}</b><br><span style="font-size:11px; color:var(--muted)">${esc(dt)}</span></td>
+          <td><b>${esc(r.full_name)}</b><br><span style="font-size:11.5px; color:var(--muted)">${esc(r.phone)}</span></td>
+          <td><b>${fmtUzs(r.amount_uzs)}</b>${r.sender_note ? `<br><span style="font-size:11.5px; color:var(--muted)">${esc(r.sender_note)}</span>` : ""}</td>
+          <td>
+            <button class="btn btn-outline" style="padding:4px 10px" data-zoom-req="${r.id}">🖼 Chekni ko'rish</button>
+          </td>
+          <td>${statusBadge}</td>
+          <td>
+            ${r.status === "pending" ? `
+              <div style="display:flex; gap:6px; flex-wrap:wrap">
+                <button class="btn btn-green" style="padding:5px 10px" data-rev-id="${r.id}" data-rev-act="approve">✓ Tasdiqlash</button>
+                <button class="btn btn-danger" style="padding:5px 10px" data-rev-id="${r.id}" data-rev-act="reject">✕ Rad etish</button>
+              </div>
+            ` : "—"}
+          </td>
+        </tr>
+      `;
+    }).join("") || `<tr><td colspan="6" style="color:var(--muted); text-align:center; padding:18px">Hozircha kelgan cheklar yo'q</td></tr>`;
+
+    $("admReceiptsTable").querySelectorAll("[data-zoom-req]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const rid = Number(btn.getAttribute("data-zoom-req"));
+        const found = reqs.find(x => x.id === rid);
+        if (!found) return;
+        $("zoomReceiptTitle").textContent = `#${found.id} — ${found.full_name} (${found.phone})`;
+        $("zoomReceiptImg").src = found.receipt_data_url;
+        $("modalReceiptZoom").classList.remove("hidden");
+      });
+    });
+
+    $("admReceiptsTable").querySelectorAll("[data-rev-id]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const rid = Number(btn.getAttribute("data-rev-id"));
+        const act = btn.getAttribute("data-rev-act");
+        let note = "";
+        if (act === "reject") {
+          note = prompt("Rad etish sababi (ixtiyoriy):", "To'lov cheki tasdiqlanmadi") || "";
+        }
+        const { data: revRes } = await api("/api/admin/receipts/review", {
+          method: "POST",
+          body: JSON.stringify({ request_id: rid, action: act, admin_note: note }),
+        });
+        showToast(revRes.message || "Bajarildi!");
+        openAdminDashboard();
+      });
+    });
 
     $("admPromosTable").innerHTML = (data.promos || []).map(p => `
       <tr>
@@ -1364,8 +1561,29 @@
   });
   $("btnSaveDeckFinal").addEventListener("click", saveAnalyzedBaza);
 
-  // Pay modal bindings
+  // Pay modal & Receipt bindings
   $("btnClosePay").addEventListener("click", () => $("modalPay").classList.add("hidden"));
+  $("btnCloseZoom").addEventListener("click", () => $("modalReceiptZoom").classList.add("hidden"));
+  $("btnCopyCard").addEventListener("click", () => {
+    const rawDigits = ($("uiCardNumber").textContent || "").replace(/\s+/g, "");
+    navigator.clipboard.writeText(rawDigits).then(() => {
+      showToast(`📋 Karta raqami nusxalandi: ${rawDigits}`);
+    });
+  });
+  $("inpReceiptFile").addEventListener("change", async e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    $("txtReceiptFile").textContent = `⏳ Tayyorlanmoqda: ${f.name}...`;
+    try {
+      pendingReceiptDataUrl = await compressReceiptImage(f);
+      $("txtReceiptFile").textContent = `✓ Tanlandi: ${f.name}`;
+      $("imgReceiptPreview").src = pendingReceiptDataUrl;
+      $("imgReceiptPreview").classList.remove("hidden");
+    } catch (err) {
+      showToast("Rasmni o'qishda xatolik");
+    }
+  });
+  $("btnSubmitReceipt").addEventListener("click", submitReceiptToAdmin);
   $("btnRedeemPromo").addEventListener("click", redeemPromo);
 
   // Study controls
@@ -1464,6 +1682,8 @@
   // Admin bindings
   $("btnSaveAdminSettings").addEventListener("click", async () => {
     const payload = {
+      card_number: $("admCfgCardNum").value,
+      card_holder: $("admCfgCardHolder").value,
       platform_name: $("admCfgName").value,
       price_uzs: $("admCfgPrice").value,
       free_demo_limit: $("admCfgDemo").value,

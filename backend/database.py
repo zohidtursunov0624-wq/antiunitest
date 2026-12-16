@@ -3,18 +3,23 @@ import json
 import os
 import secrets
 import sqlite3
+import tempfile
 import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence
 
-import tempfile
-
 DB_LOCK = threading.RLock()
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-PG_URL = os.environ.get("POSTGRES_URL") or os.environ.get("DATABASE_URL") or ""
-IS_EPHEMERAL_TMP = False
+PG_URL = (
+    os.environ.get("AUT_POSTGRES_URL")
+    or os.environ.get("AUT_DATABASE_URL")
+    or os.environ.get("POSTGRES_URL")
+    or os.environ.get("DATABASE_URL")
+    or ""
+)
 
+IS_EPHEMERAL_TMP = False
 _cand_data_dir = os.path.join(BASE_DIR, "data")
 try:
     if os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
@@ -39,8 +44,10 @@ DEFAULT_SETTINGS = {
     "platform_subtitle": "Har qanday OTM test bazasini mavzulashtirib, Anki va Reyting bilan yodlash platformasi",
     "price_uzs": "24990",
     "free_demo_limit": "15",
-    "support_telegram": "https://t.me/",
-    "payment_test_mode": "true",
+    "card_number": "9860 1201 1250 9787",
+    "card_holder": "Zohidjon Tursunov",
+    "support_telegram": "",
+    "payment_test_mode": "false",
     "click_service_id": "",
     "click_merchant_id": "",
     "click_secret_key": "",
@@ -52,8 +59,8 @@ DEFAULT_SETTINGS = {
 class DBAdapter:
     """
     Unified database wrapper supporting BOTH:
-    - PostgreSQL (via POSTGRES_URL / DATABASE_URL on Vercel Neon / Supabase)
-    - SQLite (local development & zero-config /tmp fallback on Vercel)
+    - PostgreSQL (via AUT_POSTGRES_URL / POSTGRES_URL on Vercel Neon, isolated in schema `antiunitest`)
+    - SQLite (local development & fallback)
     """
 
     def __init__(self) -> None:
@@ -67,6 +74,10 @@ class DBAdapter:
                 dsn = "postgresql://" + dsn[len("postgres://") :]
             self._conn = psycopg2.connect(dsn)
             self._cur_factory = psycopg2.extras.RealDictCursor
+            with self._conn.cursor() as cur:
+                cur.execute("CREATE SCHEMA IF NOT EXISTS antiunitest;")
+                cur.execute("SET search_path TO antiunitest;")
+            self._conn.commit()
         else:
             self._conn = sqlite3.connect(SQLITE_PATH, check_same_thread=False, timeout=30.0)
             self._conn.row_factory = sqlite3.Row
@@ -251,11 +262,25 @@ SCHEMA_TABLES_COMMON = [
         raw_json TEXT NOT NULL DEFAULT '{}'
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS payment_requests (
+        id {PK},
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        amount_uzs INTEGER NOT NULL,
+        sender_note TEXT NOT NULL DEFAULT '',
+        receipt_data_url TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        admin_note TEXT NOT NULL DEFAULT '',
+        created_at BIGINT NOT NULL,
+        reviewed_at BIGINT
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_cards_deck ON cards(deck_id, position)",
     "CREATE INDEX IF NOT EXISTS idx_topics_deck ON topics(deck_id, position)",
     "CREATE INDEX IF NOT EXISTS idx_srs_user_deck ON srs_progress(user_id, deck_id)",
     "CREATE INDEX IF NOT EXISTS idx_srs_box ON srs_progress(box, user_id)",
     "CREATE INDEX IF NOT EXISTS idx_tx_ext ON transactions(provider, external_id)",
+    "CREATE INDEX IF NOT EXISTS idx_payreq_status ON payment_requests(status, created_at)",
 ]
 
 
@@ -289,7 +314,7 @@ def ensure_db_ready() -> None:
                     VALUES (?, ?, ?, 1, ?, 1, ?)
                     ON CONFLICT(phone) DO NOTHING
                     """,
-                    (admin_phone, "AntiUniTest Admin", hash_password(admin_pass), now, now),
+                    (admin_phone, "Zohidjon Tursunov (Admin)", hash_password(admin_pass), now, now),
                 )
             db.commit()
             _DB_INITIALIZED = True
@@ -304,7 +329,6 @@ def get_settings(include_secrets: bool = False) -> Dict[str, str]:
         data = {r["key"]: r["value"] for r in rows}
         for k, v in DEFAULT_SETTINGS.items():
             data.setdefault(k, v)
-        # Allow env var overrides on Vercel
         for env_map_key, setting_key in [
             ("CLICK_SERVICE_ID", "click_service_id"),
             ("CLICK_MERCHANT_ID", "click_merchant_id"),
@@ -454,10 +478,6 @@ def save_deck_with_topics(
 
 
 def get_leaderboard(deck_id: Optional[int] = None, current_user_id: Optional[int] = None) -> Dict[str, Any]:
-    """
-    Returns top students ranked by mastered cards + XP score:
-    XP = (mastered * 10) + (learning * 3)
-    """
     db = get_db()
     try:
         if deck_id:

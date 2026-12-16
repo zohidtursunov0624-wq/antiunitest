@@ -31,6 +31,8 @@ from payments import (
     handle_click_webhook,
     handle_payme_rpc,
     redeem_promo_code,
+    review_payment_receipt,
+    submit_payment_receipt,
 )
 from seed_data import seed_initial_public_deck
 from topic_engine import categorize_cards_into_topics
@@ -203,7 +205,36 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/config":
             cfg = get_settings(include_secrets=False)
-            self._send_json(200, {"ok": True, "settings": cfg, "user": user})
+            pending_cnt = 0
+            if user and user.get("is_admin"):
+                db = get_db()
+                try:
+                    pending_cnt = int(db.fetchone("SELECT COUNT(*) AS c FROM payment_requests WHERE status = 'pending'")["c"])
+                finally:
+                    db.close()
+            self._send_json(200, {"ok": True, "settings": cfg, "user": user, "pending_receipts_count": pending_cnt})
+            return
+
+        if path == "/api/payments/my-status":
+            if not user:
+                self._send_json(401, {"ok": False})
+                return
+            db = get_db()
+            try:
+                latest_req = db.fetchone(
+                    "SELECT id, status, admin_note, created_at FROM payment_requests WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+                    (user["id"],),
+                )
+            finally:
+                db.close()
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "is_paid": bool(user.get("is_paid") or user.get("is_admin")),
+                    "latest_request": latest_req,
+                },
+            )
             return
 
         if path == "/api/leaderboard":
@@ -512,9 +543,27 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
             return
 
+        if path == "/api/payments/receipt":
+            if not user:
+                self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
+                return
+            receipt_b64 = str(body.get("receipt_data_url") or "")
+            note = str(body.get("sender_note") or "")
+            ok, msg = submit_payment_receipt(user["id"], receipt_b64, note)
+            self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
+            return
+
         if path.startswith("/api/admin/"):
             if not user or not user.get("is_admin"):
                 self._send_json(403, {"ok": False, "error": "Faqat Admin uchun ruxsat etilgan."})
+                return
+
+            if path == "/api/admin/receipts/review":
+                req_id = int(body.get("request_id") or 0)
+                action = str(body.get("action") or "approve")
+                admin_note = str(body.get("admin_note") or "")
+                ok, msg = review_payment_receipt(req_id, action, admin_note)
+                self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
                 return
 
             if path == "/api/admin/settings":
@@ -814,6 +863,18 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
 
             promos = db.fetchall("SELECT * FROM promo_codes ORDER BY id DESC")
 
+            pay_requests = db.fetchall(
+                """
+                SELECT pr.id, pr.user_id, u.full_name, u.phone, pr.amount_uzs, pr.sender_note,
+                       pr.receipt_data_url, pr.status, pr.admin_note, pr.created_at, pr.reviewed_at
+                FROM payment_requests pr
+                JOIN users u ON u.id = pr.user_id
+                ORDER BY CASE WHEN pr.status = 'pending' THEN 0 ELSE 1 END, pr.id DESC
+                LIMIT 100
+                """
+            )
+            pending_cnt = sum(1 for r in pay_requests if r["status"] == "pending")
+
             self._send_json(
                 200,
                 {
@@ -823,8 +884,10 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                         "paid_users": paid_users,
                         "total_decks": total_decks,
                         "revenue_uzs": rev_tiyin // 100,
+                        "pending_receipts": pending_cnt,
                     },
                     "settings": get_settings(include_secrets=True),
+                    "payment_requests": pay_requests,
                     "users": users,
                     "transactions": txs,
                     "promos": promos,
