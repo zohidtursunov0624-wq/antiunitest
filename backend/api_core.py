@@ -130,17 +130,20 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
-        self._boot()
-        path, query = self._normalized_path_and_query()
-        if path.startswith("/api/"):
-            self._route_api_get(path, query)
-            return
-        self._serve_static(path)
+        try:
+            self._boot()
+            path, query = self._normalized_path_and_query()
+            if path.startswith("/api/"):
+                self._route_api_get(path, query)
+                return
+            self._serve_static(path)
+        except Exception as exc:
+            self._send_json(500, {"ok": False, "error": f"Server xatosi: {exc}"})
 
     def do_POST(self) -> None:
-        self._boot()
-        path, _ = self._normalized_path_and_query()
         try:
+            self._boot()
+            path, _ = self._normalized_path_and_query()
             self._route_api_post(path)
         except ValueError as ve:
             self._send_json(400, {"ok": False, "error": str(ve)})
@@ -148,17 +151,17 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._send_json(500, {"ok": False, "error": f"Server xatosi: {exc}"})
 
     def do_PATCH(self) -> None:
-        self._boot()
-        path, _ = self._normalized_path_and_query()
         try:
+            self._boot()
+            path, _ = self._normalized_path_and_query()
             self._route_api_patch(path)
         except Exception as exc:
             self._send_json(500, {"ok": False, "error": str(exc)})
 
     def do_DELETE(self) -> None:
-        self._boot()
-        path, _ = self._normalized_path_and_query()
         try:
+            self._boot()
+            path, _ = self._normalized_path_and_query()
             self._route_api_delete(path)
         except Exception as exc:
             self._send_json(500, {"ok": False, "error": str(exc)})

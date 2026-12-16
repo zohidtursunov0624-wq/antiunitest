@@ -7,17 +7,29 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence
 
+import tempfile
+
 DB_LOCK = threading.RLock()
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 PG_URL = os.environ.get("POSTGRES_URL") or os.environ.get("DATABASE_URL") or ""
-IS_VERCEL = bool(os.environ.get("VERCEL"))
+IS_EPHEMERAL_TMP = False
 
-if IS_VERCEL:
-    DATA_DIR = "/tmp/antiunitest_data"
-else:
-    DATA_DIR = os.path.join(BASE_DIR, "data")
-os.makedirs(DATA_DIR, exist_ok=True)
+_cand_data_dir = os.path.join(BASE_DIR, "data")
+try:
+    if os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+        raise OSError("Serverless read-only task root")
+    os.makedirs(_cand_data_dir, exist_ok=True)
+    _probe = os.path.join(_cand_data_dir, ".wtest")
+    with open(_probe, "w", encoding="utf-8") as _pf:
+        _pf.write("1")
+    os.remove(_probe)
+    DATA_DIR = _cand_data_dir
+except OSError:
+    IS_EPHEMERAL_TMP = True
+    DATA_DIR = os.path.join(tempfile.gettempdir(), "antiunitest_data")
+    os.makedirs(DATA_DIR, exist_ok=True)
+
 SQLITE_PATH = os.environ.get("BAZA_DB_PATH", os.path.join(DATA_DIR, "antiunitest.db"))
 
 _DB_INITIALIZED = False
@@ -50,7 +62,6 @@ class DBAdapter:
             import psycopg2
             import psycopg2.extras
 
-            # Fix legacy postgres:// scheme if present
             dsn = PG_URL
             if dsn.startswith("postgres://"):
                 dsn = "postgresql://" + dsn[len("postgres://") :]
@@ -59,7 +70,11 @@ class DBAdapter:
         else:
             self._conn = sqlite3.connect(SQLITE_PATH, check_same_thread=False, timeout=30.0)
             self._conn.row_factory = sqlite3.Row
-            self._conn.execute("PRAGMA journal_mode=WAL;")
+            if not IS_EPHEMERAL_TMP:
+                try:
+                    self._conn.execute("PRAGMA journal_mode=WAL;")
+                except Exception:
+                    pass
             self._conn.execute("PRAGMA foreign_keys=ON;")
             self._cur_factory = None
 
