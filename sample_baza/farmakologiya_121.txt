@@ -1,0 +1,875 @@
+# Antipsixotik dorilarga quyidagilar kiradi:
++ aminazin
+- diazepam
+- amizil
+- amitriptilin
+- nialamid
+
+# Antipsixotik vosita fenotiazin hosilasi:
++ triftazin
+- sulpirid
+- klozapin
+- diazepam
+- amizil
+
+# Antipsixotik preparat tioksanten hosilasi:
++ xlorprotiksen
+- aminazin
+- haloperidol
+- klozapin
+- sulpirid
+
+# Antipsixotik butirofenon hosilasi:
++ haloperidol
+- sulpirid
+- klozapin
+- aminazin
+- amizil
+
+# Atipik Antipsixotiklarga quyidagilar kiradi:
++ sulpirid
+- aminazin
+- triftazin
+- xlorprotiksen
+- galoperidol
+
+# Neyroleptiklarning Antipsixotik ta'sir mexanizmining tarkibiy qismi:
++ dopamin retseptorlarini qamal qilish
+- dopamin retseptorlarini stimulyatsiya qilish
+- nerv impulslarini uzatishni rag'batlantirish
+- miya yarim korteksini rag'batlantirish
+- GABA retseptorlarini inhibe qilish
+
+#Aminazinning xossasi:
++ Antipsixotik
+- qusish chaqirish
+- gipertonik
+- gipertermik
+- M-xolinomimetik
+
+# Aminazinni qo'llash uchun ko'rsatmalar:
++ psixozlar
+- gipotenziya
+- ateroskleroz
+- qusishni qo'zg'atish uchun
+- dengiz kasalligi
+
+# Oddiy Antipsixotiklarning nojo'ya ta'siri:
++ parkinsonizm
+- gipertoniya
+- leykotsitoz
+- kuchli terlash
+- bradikardiya
+
+# Fenotiazin hosilalari keltirib chiqaradigan nojo'ya ta'sirlar:
++ ekstrapiramidal buzilishlar
+- bradikardiya
+- leykotsitoz
+- kuchli terlash
+- qon bosimi ortishi
+
+# Antipsixotiklarni qo'llashga qarshi ko'rsatmalar:
++ gematopoetik buzilishlar
+- dengiz kasalligi
+- psixozlar
+- radiatsiya kasalligi
+- homiladorlikning toksikozlari
+
+# Neyroleptanalgeziya uchun quyidagi dori qo'llaniladi:
++ droperidol
+- haloperidol
+- klozapin
+- aminazin
+- amizil
+
+# Klozapin quyidagilar bilan tavsiflanadi:
++ yuqori Antipsixotik faollik
+- adrenergik retseptorlarni rag'batlantiradi
+- dofamin kashshofi
+- ko'pincha ekstrapiramidal buzilishlarni keltirib chiqaradi
+- issiqlikni tartibga solish markazlarini rag'batlantiradi
+
+# Aminazin quyidagilar bilan  tavsiflanadi:
++ antipsixotik
+- anksiyolitiklar
+- antidepressantlar
+- psixostimulyatorlar
+- analeptiklar
+
+# Litiy karbonat davolash uchun ishlatiladi:
++ maniya
+- nevrozlar
+- uyqusizlik
+- parkinsonizm
+- epilepsiya
+
+#Atipik Antipsixotiklarning 2 ta  guruhi:
++ benzodiazepin hosilalari: klozapin
++ benzamidlar: sulpirid
+- fenotiazin hosilalari: aminazin
+- tioksanten hosilalari: xlorprotiksen
+
+#Antipsixotiklarning 2 asosiy xususiyatlari:
++ Antipsixotik
++ tinchlantiruvchi
+- antikonvulsant
+- psixostimulyator
+
+#Ftorofenazinning xususiyatlari:
++ fenotiazin hosilasi
++ antiemetik ta'sir
+- psixostimulyatsiya ta'siri
+- benzodiazepin hosilasi
+
+#Triftazinning xususiyatlari:
++ Antipsixotik ta'sir
++ antiemetik ta'sir
+- adrenomimetik ta'sir
+- M-xolinomimetik ta'sir
+
+#Xlorprotiksenning xususiyatlari:
++ tioksanten hosilasi
++ neyroleptiklarga tegishli
+- anksiyolitiklarga ishora qiladi
+- fenotiazin hosilasi
+
+#Galoperidolning  xususiyatlari:
++ yuqori Antipsixotik faollik
++ uzoq vaqt tasiri davom etadi
+- emetik ta'sir
+- anksiyolitiklarga ishora qiladi
+
+#Maniyani davolash uchun ishlatiladigan dorilar guruhi:
++ neyroleptiklar
++ litiy tuzlari
+- kaliy tuzlari
+- magniy tuzlari
+
+#Lityum karbonatning xususiyatlari:
++ maniya paytida selektiv harakat
++ effektning sekin rivojlanishi
+- antikonvulsant ta'sir
+- antiemetik ta'sir
+
+#Antipsixotiklar:
++ aminazin
++ triftazin
++ galoperidol
+- diazepam
+- amizil
+- amitriptilin
+
+#"Tipik" Antipsixotiklarning guruhi:
++ fenotiazin hosilalari: aminazin
++ tioksanten hosilalari: xlorprotiksen
++ butirofenon hosilalari: haloperidol
+- benzamidlar: triftazin
+- benzodiazepin hosilalari: klozapin
+- butirofenon hosilalari: sulpirid
+
+#Antipsixotiklarning ta'sir mexanizmining  komponentlari:
++ limbik tizimda dofamin retseptorlarini bostirish
++ nerv impulslarini uzatishni inhibe qilish
++ gipotalamusga depressant ta'siri
+- limbik tizimda dopamin retseptorlarini stimulyatsiya qilish
+- nerv impulslarining uzatilishini rag'batlantirish
+- miya po'stlog'iga ogohlantiruvchi ta'sir
+
+#Rezerpinning xususiyatlari:
++ Antipsixotik dori sifatida ishlatiladi
++ gipertoniya uchun ishlatiladi
++ gipnozlar va opioid analgetiklarning ta'sirini kuchaytiradi
+- simpatomimetik ta'sirga ega
+- shok, kollaps uchun ishlatiladi
+- A/D ni oshiradi
+
+#Antipsixotiklarni qo'llash uchun ko'rsatmalar:
++ psixoz
++ doimiy hıçkırıklar va qusishga qarshi vosita sifatida
++ anestetik dorilarni kuchaytirish uchun
+- gipotenziya
+- ateroskleroz
+- qusishni qo'zg'atish uchun
+
+#Antipsixotik Fenotiazin hosilalari:
++ aminazin
++ etaperazin
++ triftazin
++ ftorofenazin
+- galoperidol
+- droperidol
+- xlorprotiksen
+- fenobarbital
+
+#Aminazinning yon ta'siri:
++ ekstrapiramidal buzilishlar
++ ortostatik kollaps
++ sariqlik
++ dispepsiya
+- bradikardiya
+- leykotsitoz
+- haddan tashqari tupurik
+- qon bosimi ortishi
+
+# Anksiolitiklarga kiradi:
++ xlordiazepoksid (xlozepid, elenium)
+- aminazin
+- xlorgeksidin
+- galoperidol
+- klozapin
+
+# Trankvilizator - serotonin retseptorlarining agonisti:
++ buspiron
+- diazepam (sibazon)
+- amizil
+- droperidol
+- aminazin
+
+# Kunlik trankvilizatorlarga kiradi:
++ mezapam
+- aminazin
+- xlordiazepoksid (xlozepid, elenium)
+- diazepam (sibazon)
+- fenazepam
+
+# Benzodiazepinning tarkibiy mexanizm vazifasi:
++ benzodiazepin retseptorlari agonisti
+- benzodiazepin retseptorlari antogonisti
+- dofaminergik sistemasi ingibitsiyasi
+- GABA retseptorlari antogonisti
+- miya po’stlog’I ingibitsiyasi
+
+# Trankvilizatorlarni qo’llash uchun ko’rsatma:
++ nevro’zlar
+- psixozlar
+- shizofreniya
+- parkinsonizm
+- qusish
+
+# Nevro’zlarda qo’llaniladi:
++ fenazepam
+- aminazin
+- xloregeksidin
+- galoperidol
+- klozapin
+
+# Diazepam (sibazon) qo’llash uchun ko’rsatma:
++ epilepsiya
+- parkinsonizm
+- qusish
+- psixozlar
+- shizofreniya
+
+# Benzodiazipenlarning nojo’ya ta’sirlari:
++ xotiraning buzilishi
+- qaltirash
+- hayajon
+- uyqusizlik
+- parkinsonizm
+
+# Tinlantiruvchi vositalar tarkibiy mexanizmi:
++ miya po’stlog’ida ingibitsiya jarayonini kuchaytirish
+- uzunchoq miya markazlarini rag'batlantirish
+- dopaminergik tizimni ingibitsiya
+- GABA retseptorlarining antagonistlari
+- uzunchoq miya markazining tormozlanishi
+
+# Valeriana guruh preparatlari kiradi:
++ yurak- qon tomir tizim vositlari
+- neyroleptiklar
+- trankvilizatorlar
+- psixosimulyatorlar
+- antidepressantlar
+
+# Bromidlar ahamiyati:
++ tinchlantiruvchi ta’sir
+- antipsixotik
+- psixosimulyatorlar
+- tutqanoq chaqirishi
+- antidepressant
+
+# NaBr qabul qilish uchun ko’rsatma:
++ nevrozlar
+- psixoz
+- shizofreniya
+- parkinsonizm
+- miasteniya
+
+# Bromizmni davolashda olib boriladigan tadbirlar:
++ NaCl tayinlash
+- dipiroksim tayinlash
+- paldom tayinlash
+- nolakson tayinlash
+- endorphin tayinlash
+
+# Trankvilizatorlarda M- xolinobloklovchi ta’sirli dori:
++ amizil
+- xlordiazepoksid (xlozepid, elenium)
+- diazepam (sibazon)
+- nozepam
+- buspiron
+
+# Benzodiazipenlar antogonisti sanaladi:
++ flumanezil
+- amizil
+- nalakson
+- unitiol
+- buspiron
+
+# 2 ta benzodiazepine retseptori agonistlari:
++ xlordiazepoksid (xlozepid, elenium)
++ diazepam (sibazon)
+- buspiron
+- amizil
+
+# 2 ta anksiolitiklar:
++ nozepam
++ buspiron
+- aminazin
+- triftazin
+
+# Amilazaning 2 ta nojo’ya ta;sirlari:
++ og’iz bo’shlig’I qurishi
++ taxikardiya
+- mioz
+- akkomadatsiya spazmi
+
+# Amilazaning 2 ta xususiyati:
++ tinchlantiruvchi
++ narkotik vositalar ishini potensirlaydi
+- psixostimulyator
+- m- xolinomimetik
+
+# Anksiolitiklarning neyroleptiklardan 2 ta farqi:
++ antipsixotik xususiyatlarga ega emas
++ ekstrapiramidal buzilishlarni keltirib chiqarmaydi
+- sedativ ta'sirga ega emas
+- giyohvand moddalarning ta'sirini kuchaytirmaydi
+
+# Tinchlantiruvchilarning 2 ta guruhi:
++ valeriana preparatlari
++ brom preparatlari
+- senna preparatlari
+- kalsiy preparatlari
+
+# Tinlantiruvchi vositalar qabuli uchun 2 ta ko’rsatma:
++ nevro’z
++ yuqori asabiy taranglikda
+- shizofreniya
+- parkinsonizm
+
+# Anksiolitiklarning 3 ta guruhi:
++ benzodiazepam retseptorlari agonisti: diazepam (sibazon)
++ serotonin retseptorlari agonisti: buspiron
++ turli xil ta’sir ko’lami: amizil
+- benzodiazepam retseptorlari agonisti: amizil
+- serotonin retseptorlari agonistlari: droperidol
+- turli xil ta’sir ko’lamli: aminazin
+
+# Benzodiaazepinenning harakati mexanizmi:
++ limbik tizimga ta'sir qiladi
++ benzodiazepin retseptorlari bilan o'zaro aloqada
++ GABA retseptorlarini faollashtirish
+- dopaminergik tizim ingibitsiyasi
+- GABA retseptorlari ingibitsiyasi
+- po’stloq markazini stimullash
+
+# Diazepamlar qabuli uchun 3 ta ko’rsatma (sebazon):
++ nevrozlar va nevrozga o'xshash sharoitlar
++ uyqusizlik
++ epilespiya,qoqshol
+- psixoz
+- shizofreiya
+- qusish
+
+# Bromidlar qabuli uchun 3 ta ko’rsatma:
++ nevro’zlar
++ yuqoi asabiy taranglikda
++ uyqusizlikda
+- psixozlar
+- shizofreniya
+- parkinsonizm
+
+# Valeriana preparatlari qabuli uchun 3 ta ko’rsatma:
++ nevro’zlar
++ yuqori asabiy taranglikda
++ uyqusizlk
+- psixoz
+- shizofreniya
+- parkinsonizm
+
+# Benzodiazipenlarning 4 ta xususiyati:
++ anksiolitik ta’sir
++ sedative ta’sir
++ miorelaksant sindromi
++ uxlash tabletkalari
+- antipsixotik ta’sir
+- psixostimullovchi ta’sir
+- antidepressant
+- qusishga qarshi
+
+# 4 ta tinchlantiruvchi dorilar:
++ natiry bromid
++ kaliy xlorid
++ valeriana
++ motherwort preparatlari
+- sibazon
+- aminazin
+- kaliy xlorid
+- natriy xlorid
+
+# Trankvilizatorlar qo’llash uchun 5 ta ko’rsatma:
++ nevrozlar va nevrozga o'xshash holatlar
++ operatsiya oldidan premedikatsiya
++ uyqusizlik
++ epilepsiya, qoqshol
++ skelet mushaklari tonusining oshishi bilan nevrologik kasalliklar
+- psixozlar
+- shizofreniya
+- parkinsonizm
+- qusish
+- skelet mushaklari tonusining pasayishi bilan nevrologik kasalliklar
+
+# Psixostimulyatorlarga quyidagilar kiradi:
++ piridrol
+- kodein
+- bemegrid
+- piratsetam
+- amitriptilin
+
+# Sidnonimin guruhidan psixostimulyator:
++ sidnokarb
+- kofein
+- fenamin
+- piridrol
+- piratsetam
+
+# Fenilalkilaminlar bilan bog'liq psixostimulyator:
++ fenamin
+- kofein
+- aminalon
+- piridrol
+- sidnokarb
+
+# Piperidin guruhidan psixostimulyator:
++ piridrol
+- sidnokarb
+- fenamin
+- bemegrid
+- kofein
+
+# Sydnonimin guruhidan psixostimulyator:
++ sidnokarb
+- kofein
+- fenamin
+- piridrol
+- piratsetam
+
+# Metilksantinlar guruxiga kiruvchi  psixostimulyator:
++ kofein
+- bemegrid
+- fenamin
+- piridrol
+- piratsetam
+
+# Fenamin xossasini belgilang:
++ kumulyatsiya
+- ishtahani oshiradi
+- nafas olish markazini tormozlaydi
+- va beta- adrenergik retseptorlarni bloklaydi
+- A/B ni kamaytiradi
+
+# Fenamin bilan zaharlanishda kuzatilgan ta'sirni ko'rsating:
++ A/B ning ortishi
+- letargiya
+- befarqlik
+- uyquchanlik
+- bradikardiya
+
+# Psixostimulyatorlarni qo'llash uchun ko'rsatmalarni ko'rsating:
++ narkolepsiya
+- gipertoniya
+- uyqusizlik
+- kaxeksiya
+- atropin bilan zaharlanish
+
+# Kofeinning xususiyatini belgilang:
++ aqliy va jismoniy ish faoliyatini oshiradi
+- nafas olish va vazomotor markazlarni susaytiradi
+- vagus nerv markazini bostiradi
+- miokardni susaytiradi
+- koronar tomirlarni toraytiradi
+
+# Analeptikni belgilang:
++ kordiamin
+- xlorprotiksen
+- diazepam ( sibazon )
+- aminazin
+- aminalon
+
+# Glutarimid guruhidan analeptikni belgilang:
++ bemegrid
+- kordiamin
+- kamfora
+- xlorprotiksen
+- kofein
+
+# Analeptiklarni qo'llash uchun ko'rsatmalarni ko'rsating:
++ yurak- qon tomir etishmovchiligi
+- aqliy zaiflik
+- psixozlar
+- nevrozlar
+- depressiya
+
+# Bemegrid xususiyatini belgilang:
++ nafas olish markazini rag'batlantiradi
+- nafas olish markazini refleksli ravishda rag'batlantiradi
+- nafas olish chastotasi va amplitudasini pasaytiradi
+- vazomotor markazni inhibe qiladi
+- qon bosimini pasaytiradi
+
+# Nafas olish markazini bevosita rag'batlantiruvchi vositani belgilang:
++ bemegrid
+- atropin
+- iqtibos
+- lobelin
+- fenoterol
+
+# Piperidin hosilalaridan ikkitasini belgilang:
++ piridrol
++ meridil
+- fenamin
+- kofein
+
+# Fenaminning 2 ta adrenomimetik xususiyatini ko'rsating:
++ qon bosimining oshishi
++ taxikardiya
+- qon bosimining pasayishi
+- bradikardiya
+
+# Fenaminni uzoq muddat qoʻllashda kuzatiladigan 2 ta hodisani koʻrsating:
++ o’rganish
++ qaramlik
+- idiosinkraziya
+- allergiya
+
+# Kofeinning qon bosimi darajasiga ta'sirining 2 ta xususiyatini ko'rsating:
++ gipotenziyada oshiradi
++ normotenziyada o'zgartirmaydi
+- gipotenziya bilan o'zgarmaydi
+- gipertoniya holatida qon bosimini pasaytiradi
+
+# Kofeinning dozasiga qarab yuqori nerv faoliyatiga ta'sirining 2 ta xususiyatini ko'rsating:
++ kichik dozalarda stimulyatsiya qiladi
++ katta dozalarda faoliyatini susytiradi
+- katta dozalarda rag'batlantiradi
+- kichik dozalarda depressant
+
+# Kofeinning 2 xususiyatlari:
++ choy barglarida, kofe urug'larida uchraydigan alkaloid
++ psixostimulyatsiya va analeptik ta'sirlarni birlashtiradi
+- antipsikotik va sedativ ta'sirlarni birlashtiradi
+- tamaki barglarida uchraydigan alkaloid
+
+# Uzunchoq miyaning qaysi markazlari kofein bilan rag'batlantiriladi:
++ nafas olish
++ vazomotor
+- tussiv
+- qusish
+
+# 3 Kofeinning nojo’ya ta'siri:
++ bezovtalik
++ qo’zg’alish
+- bradikardiya
+- uyquchanlik
+
+# Sidnokarbning 3 xususiyatlari:
++ psixostimulyatsiya qiluvchi ta'sir
++ bemorlar yaxshi ko’taradi
++ dozani oshirib yuborilganda, A/D ni oshiradi
+- sedativ ta'sir
+- antipsikotik ta'sir
+- dozani oshirib yuborilganda, A/D ning pasayishi
+
+# psixostimulyatorlarni qo'llash uchun ko'rsatmalar:
++ narkolepsiya
++ ishlash faoliyatini yaxshilash uchun
++ giyohvand moddalar bilan zaharlanganda
+- gipertenziya
+- uyqusizlik
+- kaxeksiya
+
+# 3 ta analeptikni belgilang:
++ kordiamin
++ kamfora
++ bemegrid
+- xlorprotiksen
+- diazepam ( sibazon )
+- aminazin
+
+# Kimyoviy tuzilishiga ko'ra 3 analeptiklar guruhi:
++ alkillangan kislota amidlari: kordiamin
++ bisiklik ketonlar: kamfora
++ glutarimidlar: bemegrid
+- tioksanten hosilalari: xlorprotiksen
+- benzodiazepin hosilalari: diazepam ( sibazon )
+- fenotiazin hosilalari: aminazin
+
+# Analeptiklarni qo'llash uchun 3 ko'rsatmalar:
++ uyqu dorilar bilan yengil zaharlanish darajasi
++ yangi tug'ilgan chaqaloqlarning asfiksiyasi
++ yurak- qon tomir etishmovchiligi
+- aqliy zaiflik
+- psixozlar
+- nevrozlar
+
+# Kofein uchun 4 ko'rsatkichlar:
++ charchoq
++ aqliy faoliyatni rag'batlantirish
++ migren
++ gipotenziya
+- gipertenziya
+- uyqusizlik
+- psixozlar
+- epilepsiya
+
+# 5 ta psixostimulyatorni belgilang:
++ fenamin
++ piridrol
++ meridil
++ sidnokarb
++ kofein
+- kodein
+- kordiamin
+- bemegrid
+- piratsetam
+- amitriptilin
+
+# Quyidagilar ichidan antidepressant preparatni belgilang:
++ amitriptilin
+- diazepam
+- fenazepam
+- fenamin
+- kofein
+
+# Monoaminoksidaza ingibitori bo’lgan antidepressant preparatni belgilang:
++ nialamid
+- imizin
+- azafen
+- amitriptilin
+- mezapam
+
+# Neyronlarda serotonin qabul qilishni qamal qiladigan antidepressantni belgilang:
++ fluoksetin
+- imizin
+- azafen
+- amitriptilin
+- maprotilin
+
+# Neyronlarda noradrenalin qabul qilishni qamal qiladigan antidepressantni belgilang:
++ maprotilin
+- imizin
+- moklobemid
+- amitriptilin
+- transamin
+
+# Amitriptilin qaysi farmakologik guruhga kirishini belgilang:
++ antidepressant
+- psixostimulyator
+- analeptik
+- nootrop
+- neyroleptik
+
+# Maprotilin qaysi farmakologik guruhga kirishini belgilang:
++ antidepressant
+- analgetik
+- analeptik
+- nootrop
+- neyroleptik
+
+# Imizin qanday farmakologik faollikni namoyon qiladi:
++ Depressiyaga qarshi
+- Anksiolitik
+- Epilepsiyaga qarshi
+- M- xolinomimetik ta’sir
+- Antipsixotik
+
+# Azafenning farmakologik ta’sirini belgilang:
++ Antidepressant
+- Adrenomimetik ta’sir
+- Antipsixotik ta’sir
+- M- xolinoblokator ta’sir
+- N- xolinomimetik ta’sir
+
+# Tarkibida tiramin tutugan ozuqalar bilan birga qo’llash mumkin bo’lmagan antidepressant preparatni ko’rsating:
++ nialamid
+- nozepam
+- imiz
+- azafen
+- amitriptilin
+
+# Nootrop preparatni belgilang:
++ piratsetam
+- imizin
+- fenamin
+- fenazepam
+- aminazin
+
+# Nootrop preparatlarni farmakologik ta’sirini belgilang:
++ miya qon aylanishini yaxshilash
+- amnestik
+- antipsixotik
+- psixostimulyator
+- miyadagi energiya jarayonlarini kamaytirish
+
+# GAMK- ergik retseptorlarni stimulyatsiya qilishda kuzatilgan farmakologik ta'sirni belgilang:
++ miyadagi energiya jarayonlarini yaxshilanishi
+- miyadagi energiya jarayonlarini pasayishi
+- glyukozadan foydalanishning buzilishi
+- miya to'qimalarida toksik moddalarning to'planishi
+- ekstrapiramidal
+
+# Piratsetamni qo’llash uchun ko’rsatmani belgilang:
++ xotirani kuchaytirish
+- psixozlar
+- nevrozlar
+- Diareya
+- miyasteniya
+
+# Aminalonni qo’llashga ko’rsatmani belgilang:
++ ateroskleroz
+- gipotenziya
+- zotiljam
+- bronxial astma
+- anafilaktik shok
+
+# Natriy oksibutiratni qo’llashga ko’rsatmani belgilang:
++ gipoksik miya shishida
+- gipersalivatsiyada
+- depressiyada
+- psixozda
+- isteriyada
+
+# Antidepressantlarni ta’sir mexanizmini belgilang:
++ monoaminlarning neyron tomonidan qabul qilinishini qamal qiladi
++ monoaminoksidazani ingibirlaydi
+- benzodiazepin retseptorlari agonistlari
+- dofamin retseptorlari qamal qiluvchilari
+
+# Selektiv bo'lmagan monoaminoksidazani ingibirlaydigan antidepressantni belgilang:
++ nialamid
++ transamin
+- azafen
+- amitriptilin
+
+# Serotonin va norepinefrinning neyron tomonidan so'rilishini qamal qiladigan noselektiv antidepressantni belgilang:
++ amitriptilin
++ imiz
+- moklobemid
+- maprotilin
+
+# Amitriptilinning farmakologik xususiyatlarini belgilang:
++ yaqqol antidepressant ta'sir
++ ta'siri 10- 14 kundan keyin rivojlanadi
+- o'rtacha antidepressant faolligi
+- ta'siri 1- 2 soatdan keyin rivojlanadi
+
+# Amitriptilinning farmakologik ta’sirini belgilang:
++ antidepressant
++ sedativ
+- m- xolinomimetik
+- n- antixolinergik
+
+# Nialamidning nojo’ya ta’sirini belgilang:
++ qo’zg’aluvchanlik, uyqusizlik
++ og'ir gepatit
+- qon ketish
+- poliuriya
+
+# Pirazidolning farmakologik ta’sirini belgilang:
++ antidepressant ta'siri
++ M- antikolinerjik xususiyatga ega emas
+- antipsixotik ta'sir
+- N- antixolinergik ta'sir
+
+# Fenibutning farmakologik ta’sirini belgilang:
++ qo'rquv hissini kamaytiradi
++ nootrop faollik
+- markaziy asab tizimini rag'batlantiradi
+- uyqusizlikni keltirib chiqaradi
+
+# Imizinning farmakologik ta’sirini belgilang:
++ antidepressant
++ antigistamin
++ m- antixolinergik
+- antikonvulsant
+- alfa- adrenergik
+- antipsixotik
+
+# Imizinning nojo’ya ta’sirini belgilang:
++ og'iz qurishi
++ taxikardiya
++ qon bosimini pasayishi
+- bradikardiya
+- mioz
+- diareya
+
+# Pressor ta'siri MAO ingibitori tomonidan kuchaytiriladigan dorilarlarni belgilang:
++ fenamin
++ efedrin
++ tiramin
+- metoprolol
+- rezerpin
+- oktadin
+
+# Nialamidning farmakologik ta’sirini belgilang:
++ antidepressant ta'siri
++ terapevtik ta'sir 12- 14 kundan keyin rivojlanadi
++ oshqozon- ichak traktidan yaxshi so'riladi
+- sedativ ta'sir
+- terapevtik ta'sir 4- 6 soatdan keyin rivojlanadi
+- oshqozon- ichak traktidan yomon so'riladi
+
+# Monoaminlarning neyronlardan so’rilishini qamal qiladigan antidepressantni belgilang:
++ imiz
++ amitriptilin
++ fluoksetin
++ maprotilin
+- aminazin
+- triftazin
+- nialamid
+- transamin
+
+# Amitriptilining farmakologik ta’sirini belgilang:
++ antidepressant ta'sir
++ psixosedativ ta'sir
++ M- antixolinergik ta'sir
++ antigistamin ta'sir
+- anksiyolitik ta'sir
+- antipsixotik ta'sir
+- M- xolinomimetik ta'sir
+- N- xolinomimetik ta'sir
+
+# Piratsetamni qo’llashga ko’rsatmani belgilang:
++ xotirani zaiflik
++ serebrovaskulyar buzilishlar
++ miyada qon aylanishining buzilishi
++ bosh suyagi jarohatlari
++ ateroskleroz
+- psixozlar
+- aritmiyalar
+- nevrozlar
+- diareya
+- miyasteniya
+
+# Antidepressantlarni belgilang:
++ imiz
++ amitriptilin
++ nialamid
++ azafen
++ fluoksetin
+- diazepam (sibazon)
+- fenazepam
+- nozepam
+- фенамин
+- kofein

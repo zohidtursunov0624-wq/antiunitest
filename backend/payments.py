@@ -1,0 +1,442 @@
+import base64
+import hashlib
+import json
+import secrets
+import time
+import urllib.parse
+from typing import Any, Dict, Optional, Tuple
+
+from database import DB_LOCK, get_db, get_settings
+
+PAYME_TIMEOUT_MS = 43_200_000  # 12 hours
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def build_checkout_urls(user: Dict[str, Any], base_url: str) -> Dict[str, Any]:
+    cfg = get_settings(include_secrets=False)
+    price_uzs = int(cfg.get("price_uzs") or 24990)
+    amount_tiyin = price_uzs * 100
+    test_mode = cfg.get("payment_test_mode", "true").lower() == "true"
+
+    user_id = str(user["id"])
+    return_url = base_url.rstrip("/") + "/?paid=1"
+
+    click_ready = bool(cfg.get("click_service_id") and cfg.get("click_merchant_id")) and not test_mode
+    payme_ready = bool(cfg.get("payme_merchant_id")) and not test_mode
+
+    if click_ready:
+        q = urllib.parse.urlencode(
+            {
+                "service_id": cfg["click_service_id"],
+                "merchant_id": cfg["click_merchant_id"],
+                "amount": f"{price_uzs:.2f}",
+                "transaction_param": user_id,
+                "return_url": return_url,
+            }
+        )
+        click_url = f"https://my.click.uz/services/pay?{q}"
+    else:
+        click_url = f"{base_url.rstrip('/')}/api/payments/sandbox-ui?provider=click&user_id={user_id}"
+
+    if payme_ready:
+        payme_params = f"m={cfg['payme_merchant_id']};ac.user_id={user_id};a={amount_tiyin};c={return_url}"
+        b64 = base64.b64encode(payme_params.encode("utf-8")).decode("ascii")
+        payme_url = f"https://checkout.paycom.uz/{b64}"
+    else:
+        payme_url = f"{base_url.rstrip('/')}/api/payments/sandbox-ui?provider=payme&user_id={user_id}"
+
+    return {
+        "price_uzs": price_uzs,
+        "test_mode": not (click_ready or payme_ready),
+        "click_url": click_url,
+        "payme_url": payme_url,
+    }
+
+
+def handle_click_webhook(params: Dict[str, Any], expected_action: int) -> Dict[str, Any]:
+    cfg = get_settings(include_secrets=True)
+    secret_key = cfg.get("click_secret_key", "")
+    price_uzs = int(cfg.get("price_uzs") or 24990)
+
+    click_trans_id = str(params.get("click_trans_id", ""))
+    service_id = str(params.get("service_id", ""))
+    merchant_trans_id = str(params.get("merchant_trans_id", ""))
+    merchant_prepare_id = str(params.get("merchant_prepare_id", ""))
+    amount_str = str(params.get("amount", "0"))
+    action_str = str(params.get("action", ""))
+    sign_time = str(params.get("sign_time", ""))
+    sign_string = str(params.get("sign_string", "")).lower()
+    click_error = int(params.get("error", 0) or 0)
+
+    if expected_action == 0:
+        raw_sig = f"{click_trans_id}{service_id}{secret_key}{merchant_trans_id}{amount_str}{action_str}{sign_time}"
+    else:
+        raw_sig = f"{click_trans_id}{service_id}{secret_key}{merchant_trans_id}{merchant_prepare_id}{amount_str}{action_str}{sign_time}"
+
+    calc_sig = hashlib.md5(raw_sig.encode("utf-8")).hexdigest().lower()
+    if secret_key and not secrets.compare_digest(calc_sig, sign_string):
+        return {"error": -1, "error_note": "SIGN CHECK FAILED!"}
+
+    if str(expected_action) != action_str:
+        return {"error": -3, "error_note": "Action not found"}
+
+    try:
+        amount_val = round(float(amount_str))
+    except ValueError:
+        return {"error": -2, "error_note": "Incorrect parameter amount"}
+
+    if amount_val != price_uzs:
+        return {"error": -2, "error_note": "Incorrect parameter amount"}
+
+    with DB_LOCK:
+        db = get_db()
+        try:
+            user = None
+            if merchant_trans_id.isdigit():
+                user = db.fetchone("SELECT id, is_paid FROM users WHERE id = ?", (int(merchant_trans_id),))
+            if not user:
+                user = db.fetchone("SELECT id, is_paid FROM users WHERE phone = ?", (merchant_trans_id,))
+            if not user:
+                return {"error": -5, "error_note": "User does not exist"}
+
+            if expected_action == 0:
+                if user["is_paid"]:
+                    return {"error": -4, "error_note": "Already paid"}
+
+                existing = db.fetchone(
+                    "SELECT id, state FROM transactions WHERE provider = 'click' AND external_id = ?",
+                    (click_trans_id,),
+                )
+                if existing:
+                    if existing["state"] == 2:
+                        return {"error": -4, "error_note": "Already paid"}
+                    if existing["state"] < 0:
+                        return {"error": -9, "error_note": "Transaction cancelled"}
+                    prep_id = existing["id"]
+                else:
+                    prep_id = db.insert_id(
+                        """
+                        INSERT INTO transactions (provider, external_id, user_id, amount_tiyin, state, create_time, raw_json)
+                        VALUES ('click', ?, ?, ?, 1, ?, ?)
+                        """,
+                        (click_trans_id, user["id"], price_uzs * 100, _now_ms(), json.dumps(params, ensure_ascii=False)),
+                    )
+                    db.commit()
+
+                return {
+                    "click_trans_id": click_trans_id,
+                    "merchant_trans_id": merchant_trans_id,
+                    "merchant_prepare_id": prep_id,
+                    "error": 0,
+                    "error_note": "Success",
+                }
+
+            if not merchant_prepare_id.isdigit():
+                return {"error": -6, "error_note": "Transaction does not exist"}
+
+            tx = db.fetchone(
+                "SELECT id, user_id, state FROM transactions WHERE id = ? AND provider = 'click'",
+                (int(merchant_prepare_id),),
+            )
+            if not tx:
+                return {"error": -6, "error_note": "Transaction does not exist"}
+            if tx["state"] < 0:
+                return {"error": -9, "error_note": "Transaction cancelled"}
+            if tx["state"] == 2:
+                return {"error": -4, "error_note": "Already paid"}
+
+            if click_error < 0:
+                db.execute(
+                    "UPDATE transactions SET state = -1, cancel_time = ? WHERE id = ?",
+                    (_now_ms(), tx["id"]),
+                )
+                db.commit()
+                return {"error": -9, "error_note": "Transaction cancelled"}
+
+            now_ms = _now_ms()
+            db.execute("UPDATE transactions SET state = 2, perform_time = ? WHERE id = ?", (now_ms, tx["id"]))
+            db.execute("UPDATE users SET is_paid = 1, paid_at = ? WHERE id = ?", (int(time.time()), tx["user_id"]))
+            db.commit()
+            return {
+                "click_trans_id": click_trans_id,
+                "merchant_trans_id": merchant_trans_id,
+                "merchant_confirm_id": tx["id"],
+                "error": 0,
+                "error_note": "Success",
+            }
+        finally:
+            db.close()
+
+
+def _payme_err(req_id: Any, code: int, msg_uz: str, msg_ru: str, msg_en: str, data: str = "") -> Dict[str, Any]:
+    err_obj: Dict[str, Any] = {"code": code, "message": {"uz": msg_uz, "ru": msg_ru, "en": msg_en}}
+    if data:
+        err_obj["data"] = data
+    return {"jsonrpc": "2.0", "id": req_id, "error": err_obj}
+
+
+def handle_payme_rpc(auth_header: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    req_id = body.get("id")
+    cfg = get_settings(include_secrets=True)
+    secret_key = cfg.get("payme_secret_key", "")
+
+    if secret_key:
+        if not auth_header.startswith("Basic "):
+            return _payme_err(req_id, -32504, "Ruxsat yo'q", "Недостаточно привилегий", "Insufficient privilege")
+        try:
+            decoded = base64.b64decode(auth_header[6:].strip()).decode("utf-8")
+            _, provided_key = decoded.split(":", 1)
+        except Exception:
+            return _payme_err(req_id, -32504, "Ruxsat yo'q", "Недостаточно привилегий", "Insufficient privilege")
+        if not secrets.compare_digest(provided_key, secret_key):
+            return _payme_err(req_id, -32504, "Ruxsat yo'q", "Недостаточно привилегий", "Insufficient privilege")
+
+    method = body.get("method", "")
+    params = body.get("params") or {}
+    expected_tiyin = int(cfg.get("price_uzs") or 24990) * 100
+
+    with DB_LOCK:
+        db = get_db()
+        try:
+            if method == "CheckPerformTransaction":
+                user, err = _resolve_payme_account(db, req_id, params, expected_tiyin)
+                if err:
+                    return err
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"allow": True}}
+
+            if method == "CreateTransaction":
+                ext_id = str(params.get("id", ""))
+                payme_time = int(params.get("time") or _now_ms())
+                tx = db.fetchone("SELECT * FROM transactions WHERE provider = 'payme' AND external_id = ?", (ext_id,))
+
+                if tx:
+                    if tx["state"] != 1:
+                        return _payme_err(req_id, -31008, "Amalni bajarib bo'lmaydi", "Невозможно выполнить операцию", "Unable to perform operation")
+                    if _now_ms() - tx["create_time"] > PAYME_TIMEOUT_MS:
+                        db.execute("UPDATE transactions SET state = -1, cancel_time = ?, reason = 4 WHERE id = ?", (_now_ms(), tx["id"]))
+                        db.commit()
+                        return _payme_err(req_id, -31008, "Vaqt tugadi", "Тайм-аут транзакции", "Transaction timeout")
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {"create_time": tx["create_time"], "transaction": str(tx["id"]), "state": tx["state"]},
+                    }
+
+                user, err = _resolve_payme_account(db, req_id, params, expected_tiyin)
+                if err:
+                    return err
+
+                other_pending = db.fetchone(
+                    "SELECT id FROM transactions WHERE provider = 'payme' AND user_id = ? AND state = 1",
+                    (user["id"],),
+                )
+                if other_pending:
+                    return _payme_err(req_id, -31050, "Kutilayotgan to'lov mavjud", "В ожидании оплаты", "Pending transaction exists", "user_id")
+
+                tx_id = db.insert_id(
+                    """
+                    INSERT INTO transactions (provider, external_id, user_id, amount_tiyin, state, create_time, raw_json)
+                    VALUES ('payme', ?, ?, ?, 1, ?, ?)
+                    """,
+                    (ext_id, user["id"], expected_tiyin, payme_time, json.dumps(params, ensure_ascii=False)),
+                )
+                db.commit()
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"create_time": payme_time, "transaction": str(tx_id), "state": 1},
+                }
+
+            if method == "PerformTransaction":
+                ext_id = str(params.get("id", ""))
+                tx = db.fetchone("SELECT * FROM transactions WHERE provider = 'payme' AND external_id = ?", (ext_id,))
+                if not tx:
+                    return _payme_err(req_id, -31003, "Tranzaksiya topilmadi", "Транзакция не найдена", "Transaction not found")
+
+                if tx["state"] == 1:
+                    if _now_ms() - tx["create_time"] > PAYME_TIMEOUT_MS:
+                        db.execute("UPDATE transactions SET state = -1, cancel_time = ?, reason = 4 WHERE id = ?", (_now_ms(), tx["id"]))
+                        db.commit()
+                        return _payme_err(req_id, -31008, "Vaqt tugadi", "Тайм-аут", "Timeout")
+
+                    perf_time = _now_ms()
+                    db.execute("UPDATE transactions SET state = 2, perform_time = ? WHERE id = ?", (perf_time, tx["id"]))
+                    db.execute("UPDATE users SET is_paid = 1, paid_at = ? WHERE id = ?", (int(time.time()), tx["user_id"]))
+                    db.commit()
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {"transaction": str(tx["id"]), "perform_time": perf_time, "state": 2},
+                    }
+                if tx["state"] == 2:
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {"transaction": str(tx["id"]), "perform_time": tx["perform_time"], "state": 2},
+                    }
+                return _payme_err(req_id, -31008, "Amalni bajarib bo'lmaydi", "Невозможно выполнить", "Unable to perform")
+
+            if method == "CancelTransaction":
+                ext_id = str(params.get("id", ""))
+                reason = int(params.get("reason") or 1)
+                tx = db.fetchone("SELECT * FROM transactions WHERE provider = 'payme' AND external_id = ?", (ext_id,))
+                if not tx:
+                    return _payme_err(req_id, -31003, "Tranzaksiya topilmadi", "Транзакция не найдена", "Transaction not found")
+                if tx["state"] in (-1, -2):
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {"transaction": str(tx["id"]), "cancel_time": tx["cancel_time"], "state": tx["state"]},
+                    }
+
+                new_state = -1 if tx["state"] == 1 else -2
+                canc_time = _now_ms()
+                db.execute("UPDATE transactions SET state = ?, cancel_time = ?, reason = ? WHERE id = ?", (new_state, canc_time, reason, tx["id"]))
+                if new_state == -2:
+                    db.execute("UPDATE users SET is_paid = 0, paid_at = NULL WHERE id = ? AND is_admin = 0", (tx["user_id"],))
+                db.commit()
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"transaction": str(tx["id"]), "cancel_time": canc_time, "state": new_state},
+                }
+
+            if method == "CheckTransaction":
+                ext_id = str(params.get("id", ""))
+                tx = db.fetchone("SELECT * FROM transactions WHERE provider = 'payme' AND external_id = ?", (ext_id,))
+                if not tx:
+                    return _payme_err(req_id, -31003, "Tranzaksiya topilmadi", "Транзакция не найдена", "Transaction not found")
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "create_time": tx["create_time"],
+                        "perform_time": tx["perform_time"],
+                        "cancel_time": tx["cancel_time"],
+                        "transaction": str(tx["id"]),
+                        "state": tx["state"],
+                        "reason": tx["reason"],
+                    },
+                }
+
+            if method == "GetStatement":
+                t_from = int(params.get("from") or 0)
+                t_to = int(params.get("to") or _now_ms())
+                rows = db.fetchall(
+                    "SELECT * FROM transactions WHERE provider = 'payme' AND create_time >= ? AND create_time <= ? ORDER BY create_time ASC",
+                    (t_from, t_to),
+                )
+                tx_list = [
+                    {
+                        "id": r["external_id"],
+                        "time": r["create_time"],
+                        "amount": r["amount_tiyin"],
+                        "account": {"user_id": str(r["user_id"])},
+                        "create_time": r["create_time"],
+                        "perform_time": r["perform_time"],
+                        "cancel_time": r["cancel_time"],
+                        "transaction": str(r["id"]),
+                        "state": r["state"],
+                        "reason": r["reason"],
+                    }
+                    for r in rows
+                ]
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"transactions": tx_list}}
+
+            return _payme_err(req_id, -32601, "Metod topilmadi", "Метод не найден", "Method not found")
+        finally:
+            db.close()
+
+
+def _resolve_payme_account(
+    db: Any, req_id: Any, params: Dict[str, Any], expected_tiyin: int
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    amount = int(params.get("amount") or 0)
+    if amount != expected_tiyin:
+        return None, _payme_err(req_id, -31001, "Summa noto'g'ri", "Неверная сумма", "Incorrect amount")
+
+    acc = params.get("account") or {}
+    uid_raw = str(acc.get("user_id") or acc.get("phone") or "").strip()
+    if not uid_raw:
+        return None, _payme_err(req_id, -31050, "Foydalanuvchi topilmadi", "Пользователь не найден", "User not found", "user_id")
+
+    user = None
+    if uid_raw.isdigit():
+        user = db.fetchone("SELECT id, is_paid FROM users WHERE id = ?", (int(uid_raw),))
+    if not user:
+        user = db.fetchone("SELECT id, is_paid FROM users WHERE phone = ?", (uid_raw,))
+    if not user:
+        return None, _payme_err(req_id, -31050, "Foydalanuvchi topilmadi", "Пользователь не найден", "User not found", "user_id")
+    if user["is_paid"]:
+        return None, _payme_err(req_id, -31050, "Allaqachon to'langan", "Уже оплачено", "Already paid", "user_id")
+    return user, None
+
+
+def complete_sandbox_payment(user_id: int, provider: str = "sandbox") -> bool:
+    cfg = get_settings(include_secrets=False)
+    if cfg.get("payment_test_mode", "true").lower() != "true":
+        return False
+
+    price_uzs = int(cfg.get("price_uzs") or 24990)
+    now_ms = _now_ms()
+    with DB_LOCK:
+        db = get_db()
+        try:
+            user = db.fetchone("SELECT id FROM users WHERE id = ?", (user_id,))
+            if not user:
+                return False
+            db.execute(
+                """
+                INSERT INTO transactions (provider, external_id, user_id, amount_tiyin, state, create_time, perform_time, raw_json)
+                VALUES (?, ?, ?, ?, 2, ?, ?, '{"sandbox": true}')
+                """,
+                (f"sandbox_{provider}", f"test_{secrets.token_hex(5)}", user_id, price_uzs * 100, now_ms, now_ms),
+            )
+            db.execute("UPDATE users SET is_paid = 1, paid_at = ? WHERE id = ?", (int(time.time()), user_id))
+            db.commit()
+            return True
+        finally:
+            db.close()
+
+
+def redeem_promo_code(user_id: int, code: str) -> Tuple[bool, str]:
+    clean = code.strip().upper()
+    if not clean:
+        return False, "Promo-kodni kiriting."
+
+    now = int(time.time())
+    now_ms = _now_ms()
+    with DB_LOCK:
+        db = get_db()
+        try:
+            user = db.fetchone("SELECT id, is_paid FROM users WHERE id = ?", (user_id,))
+            if not user:
+                return False, "Foydalanuvchi topilmadi."
+            if user["is_paid"]:
+                return True, "Sizda to'liq kirish allaqachon faol!"
+
+            promo = db.fetchone(
+                "SELECT * FROM promo_codes WHERE UPPER(code) = ? AND is_active = 1",
+                (clean,),
+            )
+            if not promo:
+                return False, "Bunday promo-kod topilmadi yoki muddati tugagan."
+            if promo["used_count"] >= promo["max_uses"]:
+                return False, "Ushbu promo-koddan foydalanish limiti tugagan."
+
+            db.execute("UPDATE promo_codes SET used_count = used_count + 1 WHERE id = ?", (promo["id"],))
+            db.execute("UPDATE users SET is_paid = 1, paid_at = ? WHERE id = ?", (now, user_id))
+            db.execute(
+                """
+                INSERT INTO transactions (provider, external_id, user_id, amount_tiyin, state, create_time, perform_time, raw_json)
+                VALUES ('promo', ?, ?, 0, 2, ?, ?, ?)
+                """,
+                (clean, user_id, now_ms, now_ms, json.dumps({"promo_code": clean})),
+            )
+            db.commit()
+            return True, "Tabriklaymiz! To'liq Premium kirish faollashtirildi!"
+        finally:
+            db.close()
