@@ -270,7 +270,7 @@ def ensure_db_ready() -> None:
         try:
             pk_type = "SERIAL PRIMARY KEY" if db.is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
             for stmt in SCHEMA_TABLES_COMMON:
-                db.execute(stmt.format(PK=pk_type))
+                db.execute(stmt.replace("{PK}", pk_type))
 
             for k, v in DEFAULT_SETTINGS.items():
                 db.execute(
