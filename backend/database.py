@@ -89,18 +89,20 @@ class DBAdapter:
             self._conn.execute("PRAGMA foreign_keys=ON;")
             self._cur_factory = None
 
-    def _adapt_sql(self, sql: str) -> str:
-        if self.is_pg:
-            return sql.replace("?", "%s")
+    def _adapt_sql(self, sql: str, has_params: bool = True) -> str:
+        if self.is_pg and has_params:
+            return sql.replace("%", "%%").replace("?", "%s")
         return sql
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> Any:
-        q = self._adapt_sql(sql)
         if self.is_pg:
             cur = self._conn.cursor(cursor_factory=self._cur_factory)
-            cur.execute(q, tuple(params))
+            if params:
+                cur.execute(self._adapt_sql(sql, True), tuple(params))
+            else:
+                cur.execute(sql)
             return cur
-        return self._conn.execute(q, tuple(params))
+        return self._conn.execute(sql, tuple(params))
 
     def fetchone(self, sql: str, params: Sequence[Any] = ()) -> Optional[Dict[str, Any]]:
         cur = self.execute(sql, params)
@@ -113,9 +115,12 @@ class DBAdapter:
 
     def insert_id(self, sql: str, params: Sequence[Any] = ()) -> int:
         if self.is_pg:
-            q = self._adapt_sql(sql.rstrip().rstrip(";")) + " RETURNING id"
+            q = self._adapt_sql(sql.rstrip().rstrip(";"), bool(params)) + " RETURNING id"
             cur = self._conn.cursor(cursor_factory=self._cur_factory)
-            cur.execute(q, tuple(params))
+            if params:
+                cur.execute(q, tuple(params))
+            else:
+                cur.execute(q)
             row = cur.fetchone()
             return int(row["id"])
         cur = self._conn.execute(sql, tuple(params))
@@ -124,14 +129,14 @@ class DBAdapter:
     def executemany(self, sql: str, seq_of_params: Sequence[Sequence[Any]]) -> None:
         if not seq_of_params:
             return
-        q = self._adapt_sql(sql)
         if self.is_pg:
             import psycopg2.extras
 
+            q = self._adapt_sql(sql, True)
             cur = self._conn.cursor()
             psycopg2.extras.execute_batch(cur, q, seq_of_params, page_size=200)
         else:
-            self._conn.executemany(q, seq_of_params)
+            self._conn.executemany(sql, seq_of_params)
 
     def commit(self) -> None:
         self._conn.commit()

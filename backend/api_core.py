@@ -69,7 +69,11 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
         return path, query
 
     def _send_json(self, status: int, payload: Dict[str, Any]) -> None:
-        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        data = json.dumps(
+            payload,
+            ensure_ascii=False,
+            default=lambda x: int(x) if hasattr(x, "__int__") else str(x),
+        ).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
