@@ -12,6 +12,7 @@ import backend.database  # noqa: F401
 import backend.parser  # noqa: F401
 import backend.payments  # noqa: F401
 import backend.seed_data  # noqa: F401
+import backend.telegram_bot  # noqa: F401
 import backend.topic_engine  # noqa: F401
 from backend.api_core import PlatformRequestHandler
 

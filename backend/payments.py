@@ -73,11 +73,11 @@ def build_checkout_urls(user: Dict[str, Any], base_url: str) -> Dict[str, Any]:
     }
 
 
-def submit_payment_receipt(user_id: int, receipt_data_url: str, sender_note: str) -> Tuple[bool, str]:
+def submit_payment_receipt(user_id: int, receipt_data_url: str, sender_note: str) -> Tuple[bool, str, Optional[int]]:
     if not receipt_data_url or not receipt_data_url.startswith("data:"):
-        return False, "Iltimos, to'lov cheki rasmini (skrinshotini) tanlang."
+        return False, "Iltimos, to'lov cheki rasmini (skrinshotini) tanlang.", None
     if len(receipt_data_url) > 6 * 1024 * 1024:
-        return False, "Chek rasmi hajmi juda katta."
+        return False, "Chek rasmi hajmi juda katta.", None
 
     cfg = get_settings(include_secrets=False)
     price_uzs = int(cfg.get("price_uzs") or 24990)
@@ -88,21 +88,22 @@ def submit_payment_receipt(user_id: int, receipt_data_url: str, sender_note: str
         try:
             user = db.fetchone("SELECT id, is_paid FROM users WHERE id = ?", (user_id,))
             if not user:
-                return False, "Foydalanuvchi topilmadi."
+                return False, "Foydalanuvchi topilmadi.", None
             if user["is_paid"]:
-                return True, "Sizda Premium kirish allaqachon faol!"
+                return True, "Sizda Premium kirish allaqachon faol!", None
 
             pending = db.fetchone(
                 "SELECT id FROM payment_requests WHERE user_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1",
                 (user_id,),
             )
             if pending:
+                req_id = int(pending["id"])
                 db.execute(
                     "UPDATE payment_requests SET receipt_data_url = ?, sender_note = ?, created_at = ? WHERE id = ?",
-                    (receipt_data_url, sender_note.strip()[:200], now, pending["id"]),
+                    (receipt_data_url, sender_note.strip()[:200], now, req_id),
                 )
             else:
-                db.execute(
+                req_id = db.insert_id(
                     """
                     INSERT INTO payment_requests (user_id, amount_uzs, sender_note, receipt_data_url, status, created_at)
                     VALUES (?, ?, ?, ?, 'pending', ?)
@@ -110,7 +111,7 @@ def submit_payment_receipt(user_id: int, receipt_data_url: str, sender_note: str
                     (user_id, price_uzs, sender_note.strip()[:200], receipt_data_url, now),
                 )
             db.commit()
-            return True, "To'lov chekingiz adminga yuborildi! Tasdiqlanishi bilan Premium avtomatik yoqiladi."
+            return True, "To'lov chekingiz adminga yuborildi! Tasdiqlanishi bilan Premium avtomatik yoqiladi.", req_id
         finally:
             db.close()
 

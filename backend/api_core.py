@@ -35,6 +35,7 @@ from payments import (
     submit_payment_receipt,
 )
 from seed_data import seed_initial_public_deck
+from telegram_bot import handle_telegram_webhook, notify_admins_new_receipt
 from topic_engine import categorize_cards_into_topics
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -338,6 +339,12 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, handle_click_webhook(params, expected_action=1))
             return
 
+        if path == "/api/telegram/webhook":
+            upd = self._read_json_or_form()
+            res = handle_telegram_webhook(upd, site_url=self._base_url())
+            self._send_json(200, res)
+            return
+
         if path == "/api/payments/payme":
             body = self._read_json_or_form()
             auth_hdr = self.headers.get("Authorization") or ""
@@ -553,7 +560,12 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 return
             receipt_b64 = str(body.get("receipt_data_url") or "")
             note = str(body.get("sender_note") or "")
-            ok, msg = submit_payment_receipt(user["id"], receipt_b64, note)
+            ok, msg, req_id = submit_payment_receipt(user["id"], receipt_b64, note)
+            if ok and req_id:
+                try:
+                    notify_admins_new_receipt(req_id)
+                except Exception:
+                    pass
             self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
             return
 

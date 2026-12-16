@@ -46,7 +46,7 @@ DEFAULT_SETTINGS = {
     "free_demo_limit": "15",
     "card_number": "9860 1201 1250 9787",
     "card_holder": "Zohidjon Tursunov",
-    "support_telegram": "",
+    "support_telegram": "https://t.me/testappzohidbot",
     "payment_test_mode": "false",
     "click_service_id": "",
     "click_merchant_id": "",
