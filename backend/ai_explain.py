@@ -36,8 +36,17 @@ def call_gemini(prompt: str, timeout: int = 40) -> str:
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
-            "temperature": 0.4,
+            "temperature": 0.35,
             "responseMimeType": "application/json",
+            "responseSchema": {
+                "type": "OBJECT",
+                "properties": {
+                    "why": {"type": "STRING"},
+                    "mnemonic": {"type": "STRING"},
+                    "wrong": {"type": "ARRAY", "items": {"type": "STRING"}},
+                },
+                "required": ["why", "mnemonic", "wrong"],
+            },
             "thinkingConfig": {"thinkingBudget": 0},
         },
     }
@@ -46,7 +55,7 @@ def call_gemini(prompt: str, timeout: int = 40) -> str:
 
     start = _next_start(len(keys))
     last_err = "noma'lum xato"
-    for attempt in range(len(keys) * 2):
+    for attempt in range(len(keys) * 3):
         key = keys[(start + attempt) % len(keys)]
         req = urllib.request.Request(
             url,
@@ -61,12 +70,12 @@ def call_gemini(prompt: str, timeout: int = 40) -> str:
         except urllib.error.HTTPError as he:
             last_err = f"HTTP {he.code}"
             if he.code in (429, 500, 502, 503, 504, 401, 403):
-                time.sleep(0.6)
+                time.sleep(1.0 if attempt < len(keys) else 2.2)
                 continue
             raise RuntimeError(last_err)
         except Exception as exc:
             last_err = str(exc)
-            time.sleep(0.4)
+            time.sleep(0.5)
     raise RuntimeError(f"Barcha key'lar band yoki xato: {last_err}")
 
 

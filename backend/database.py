@@ -12,7 +12,11 @@ DB_LOCK = threading.RLock()
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 PG_URL = (
-    os.environ.get("AUT_POSTGRES_URL")
+    os.environ.get("AUT_DATABASE_URL_UNPOOLED")
+    or os.environ.get("AUT_POSTGRES_URL_NON_POOLING")
+    or os.environ.get("DATABASE_URL_UNPOOLED")
+    or os.environ.get("POSTGRES_URL_NON_POOLING")
+    or os.environ.get("AUT_POSTGRES_URL")
     or os.environ.get("AUT_DATABASE_URL")
     or os.environ.get("POSTGRES_URL")
     or os.environ.get("DATABASE_URL")
@@ -59,7 +63,7 @@ DEFAULT_SETTINGS = {
 class DBAdapter:
     """
     Unified database wrapper supporting BOTH:
-    - PostgreSQL (via AUT_POSTGRES_URL / POSTGRES_URL on Vercel Neon, isolated in schema `antiunitest`)
+    - PostgreSQL (Neon Serverless Postgres isolated in schema `antiunitest`)
     - SQLite (local development & fallback)
     """
 
@@ -72,12 +76,20 @@ class DBAdapter:
             dsn = PG_URL
             if dsn.startswith("postgres://"):
                 dsn = "postgresql://" + dsn[len("postgres://") :]
-            self._conn = psycopg2.connect(dsn)
+
+            is_pooler = "-pooler." in dsn
+            if is_pooler:
+                self._conn = psycopg2.connect(dsn, connect_timeout=10)
+                with self._conn.cursor() as cur:
+                    # Keep inside current transaction (do NOT commit here so PgBouncer preserves search_path!)
+                    cur.execute("SET LOCAL search_path TO antiunitest, public;")
+            else:
+                self._conn = psycopg2.connect(
+                    dsn,
+                    connect_timeout=10,
+                    options="-c search_path=antiunitest,public",
+                )
             self._cur_factory = psycopg2.extras.RealDictCursor
-            with self._conn.cursor() as cur:
-                cur.execute("CREATE SCHEMA IF NOT EXISTS antiunitest;")
-                cur.execute("SET search_path TO antiunitest;")
-            self._conn.commit()
         else:
             self._conn = sqlite3.connect(SQLITE_PATH, check_same_thread=False, timeout=30.0)
             self._conn.row_factory = sqlite3.Row
@@ -298,6 +310,9 @@ def ensure_db_ready() -> None:
             return
         db = get_db()
         try:
+            if db.is_pg:
+                db.execute("CREATE SCHEMA IF NOT EXISTS antiunitest;")
+                db.execute("SET search_path TO antiunitest, public;")
             pk_type = "SERIAL PRIMARY KEY" if db.is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
             for stmt in SCHEMA_TABLES_COMMON:
                 db.execute(stmt.replace("{PK}", pk_type))

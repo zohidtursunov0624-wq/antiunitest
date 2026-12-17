@@ -680,7 +680,7 @@
     }
 
     $("ankiWrongBox").classList.add("hidden");
-    renderExplainBox("ankiExplainBox", card);
+    $("ankiExplainBox").innerHTML = card.x ? explainHTML(card.x) : "";
     $("btnAnkiToggleWrong").textContent = `Noto'g'ri variantlarni ko'rish (- ${card.w.length} ta)`;
     $("ankiWrongBox").innerHTML = card.w.map(a => `
       <div class="ans-wrong"><span style="color:var(--rose); font-weight:900">−</span><span>${esc(a)}</span></div>
@@ -691,37 +691,43 @@
     const wrongList = (x.wrong || []).map(w => `<li style="margin-bottom:3px">${esc(w)}</li>`).join("");
     return `
       <div style="border:1px solid var(--primary); background:var(--primary-soft); border-radius:12px; padding:13px 15px; font-size:13.5px; display:flex; flex-direction:column; gap:9px">
-        <div style="font-size:11.5px; font-weight:800; color:var(--primary)">💡 AI TUSHUNTIRISHI</div>
-        <div><b>Nega shunday:</b> ${esc(x.why)}</div>
-        ${x.mnemonic ? `<div style="padding:9px 11px; border-radius:9px; background:var(--green-soft); border:1px solid rgba(16,185,129,0.4)"><b>🧠 Oson yodlash:</b> ${esc(x.mnemonic)}</div>` : ""}
-        ${wrongList ? `<div style="color:var(--muted); font-size:12.5px"><b>Boshqa variantlar nega mos emas:</b><ul style="margin:5px 0 0 18px">${wrongList}</ul></div>` : ""}
+        <div style="font-size:11.5px; font-weight:800; color:var(--primary)">💡 NIMA UCHUN VA OSON YODLASH LOGIKASI</div>
+        <div><b>Nega aynan shu javob:</b> ${esc(x.why)}</div>
+        ${x.mnemonic ? `<div style="padding:9px 11px; border-radius:9px; background:var(--green-soft); border:1px solid rgba(16,185,129,0.4)"><b>🧠 Oson yodlash (Assotsiatsiya):</b> ${esc(x.mnemonic)}</div>` : ""}
+        ${wrongList ? `<div style="color:var(--muted); font-size:12.5px"><b>Chalg'ituvchi variantlar nega xato:</b><ul style="margin:5px 0 0 18px">${wrongList}</ul></div>` : ""}
       </div>`;
   }
 
-  function renderExplainBox(boxId, card) {
+  async function requestCardExplanation(boxId, card) {
+    const box = $(boxId);
+    if (!box || !card) return;
+    box.innerHTML = `<div style="padding:11px 14px; border-radius:11px; border:1px dashed var(--primary); background:var(--primary-soft); font-size:12.5px">⏳ AI ushbu savol uchun yodlash logikasini tayyorlamoqda...</div>`;
+    const { data } = await api("/api/cards/explain", { method: "POST", body: JSON.stringify({ card_id: card.id }) });
+    if (data.ok && data.x) {
+      card.x = data.x;
+      if (currentStudyCard() === card) box.innerHTML = explainHTML(card.x);
+    } else {
+      box.innerHTML = `<button class="btn btn-outline" data-explain-retry>💡 Yodlash logikasini yuklash</button>`;
+      const rb = box.querySelector("[data-explain-retry]");
+      if (rb) rb.addEventListener("click", () => requestCardExplanation(boxId, card));
+    }
+  }
+
+  function renderExplainBox(boxId, card, autoFetch = false) {
     const box = $(boxId);
     if (!box) return;
     if (!card) { box.innerHTML = ""; return; }
     if (card.x) { box.innerHTML = explainHTML(card.x); return; }
     if (!currentUser) {
-      box.innerHTML = `<div style="font-size:12.5px; color:var(--muted)">💡 Tushuntirish va yodlash usulini ko'rish uchun tizimga kiring.</div>`;
+      box.innerHTML = `<div style="font-size:12.5px; color:var(--muted)">💡 Tushuntirish va oson yodlash logikasini ko'rish uchun tizimga kiring.</div>`;
+      return;
+    }
+    if (autoFetch) {
+      requestCardExplanation(boxId, card);
       return;
     }
     box.innerHTML = `<button class="btn btn-outline" data-explain-btn>💡 Nega shunday? Oson yodlash</button>`;
-    box.querySelector("[data-explain-btn]").addEventListener("click", async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true;
-      btn.textContent = "⏳ AI tayyorlamoqda...";
-      const { data } = await api("/api/cards/explain", { method: "POST", body: JSON.stringify({ card_id: card.id }) });
-      if (data.ok && data.x) {
-        card.x = data.x;
-        if (currentStudyCard() === card) renderExplainBox(boxId, card);
-      } else {
-        btn.disabled = false;
-        btn.textContent = "💡 Qayta urinib ko'rish";
-        showToast(data.error || "Tushuntirishni olib bo'lmadi");
-      }
-    });
+    box.querySelector("[data-explain-btn]").addEventListener("click", () => requestCardExplanation(boxId, card));
   }
 
   function revealAnkiCard() {
@@ -729,6 +735,7 @@
     ankiRevealed = true;
     $("ankiFrontBtnWrap").classList.add("hidden");
     $("ankiBackWrap").classList.remove("hidden");
+    renderExplainBox("ankiExplainBox", currentStudyCard(), true);
   }
 
   function gradeAnkiCard(grade) {
@@ -890,7 +897,7 @@
     renderTopicsSidebar();
     updateStudyStatsUI();
     drawPracticeQuizOptions();
-    renderExplainBox("quizExplainBox", card);
+    renderExplainBox("quizExplainBox", card, true);
 
     $("btnQuizCheck").classList.add("hidden");
     $("btnQuizNext").classList.remove("hidden");
@@ -1011,6 +1018,7 @@
         <div style="padding:14px; border-radius:12px; background:var(--bg); border:1px solid var(--border)">
           <div style="font-weight:700; margin-bottom:6px">#${m.num}. ${esc(m.item.card.q)}</div>
           ${m.item.card.c.map(a => `<div style="font-size:13px; color:var(--green); font-weight:600">+ ${esc(a)}</div>`).join("")}
+          ${m.item.card.x ? `<div style="margin-top:8px; font-size:12.5px; color:var(--muted)"><b>🧠 Yodlash:</b> ${esc(m.item.card.x.mnemonic || m.item.card.x.why)}</div>` : ""}
         </div>
       `).join("")}
     `;
@@ -1044,6 +1052,7 @@
         <div style="font-weight:700; font-size:14.5px; margin-bottom:8px">${esc(c.q)}</div>
         ${c.c.map(a => `<div style="font-size:13px; color:var(--green); font-weight:600">+ ${esc(a)}</div>`).join("")}
         ${showWrong ? c.w.map(a => `<div style="font-size:12.5px; color:var(--muted)">− ${esc(a)}</div>`).join("") : ""}
+        ${c.x ? `<div style="margin-top:8px; padding:8px 11px; border-radius:9px; background:var(--primary-soft); font-size:12.5px"><b>💡 Nega:</b> ${esc(c.x.why)}${c.x.mnemonic ? `<br><b>🧠 Oson yodlash:</b> ${esc(c.x.mnemonic)}` : ""}</div>` : ""}
       </div>
     `).join("") || `<div style="color:var(--muted); font-size:13px">Hech narsa topilmadi.</div>`;
   }
