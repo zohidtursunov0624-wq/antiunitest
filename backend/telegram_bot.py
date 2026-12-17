@@ -7,7 +7,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
 
-from database import DB_LOCK, get_db, get_settings, update_settings, verify_password
+from database import DB_LOCK, get_db, get_featured_promo, get_settings, update_settings, verify_password
 from payments import review_payment_receipt
 
 
@@ -140,7 +140,7 @@ def notify_admins_new_receipt(request_id: int) -> None:
     try:
         req = db.fetchone(
             """
-            SELECT pr.id, pr.amount_uzs, pr.sender_note, pr.receipt_data_url, u.full_name, u.phone
+            SELECT pr.id, pr.amount_uzs, pr.promo_code, pr.sender_note, pr.receipt_data_url, u.full_name, u.phone
             FROM payment_requests pr
             JOIN users u ON u.id = pr.user_id
             WHERE pr.id = ?
@@ -164,11 +164,13 @@ def notify_admins_new_receipt(request_id: int) -> None:
     except Exception:
         img_bytes = b""
 
+    promo_line = f"🎟 <b>Promo-kod:</b> <code>{_esc_html(req['promo_code'])}</code>\n" if req.get("promo_code") else ""
     caption = (
         f"🆕 <b>Yangi to'lov cheki (#{req['id']})</b>\n\n"
         f"👤 <b>Talaba:</b> {_esc_html(req['full_name'])}\n"
         f"📞 <b>Telefon:</b> <code>{_esc_html(req['phone'])}</code>\n"
         f"💰 <b>Summa:</b> {int(req['amount_uzs']):,} so'm\n"
+        f"{promo_line}"
         f"📝 <b>Izoh:</b> {_esc_html(req['sender_note'] or '—')}\n\n"
         f"Chekni tekshirib, pastdagi tugmani bosing:"
     )
@@ -388,21 +390,40 @@ def handle_telegram_webhook(update: Dict[str, Any], site_url: str = "https://ant
     if text.startswith("/promo") and is_admin_chat:
         parts = text.split()
         if len(parts) < 2:
-            tg_api_json("sendMessage", {"chat_id": chat_id, "text": "Namuna: <code>/promo IMTIHON2026 5</code>", "parse_mode": "HTML"}, token=bt)
+            tg_api_json(
+                "sendMessage",
+                {
+                    "chat_id": chat_id,
+                    "text": "Namuna:\n• 50% chegirma (15 kishiga): <code>/promo START50 15 50</code>\n• 100% bepul VIP (1 kishiga): <code>/promo VIPKOD 1 100</code>",
+                    "parse_mode": "HTML",
+                },
+                token=bt,
+            )
             return {"ok": True}
         code = parts[1].strip().upper()
-        uses = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 1
+        uses = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 15
+        pct = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 50
+        pct = max(1, min(100, pct))
         with DB_LOCK:
             db = get_db()
             try:
+                if pct < 100:
+                    db.execute("UPDATE promo_codes SET is_featured = 0 WHERE is_featured = 1")
                 db.execute(
-                    "INSERT INTO promo_codes (code, max_uses, used_count, is_active, created_at) VALUES (?, ?, 0, 1, ?)",
-                    (code, max(1, uses), int(time.time())),
+                    """
+                    INSERT INTO promo_codes (code, max_uses, used_count, discount_percent, is_featured, is_active, created_at)
+                    VALUES (?, ?, 0, ?, ?, 1, ?)
+                    """,
+                    (code, max(1, uses), pct, 1 if pct < 100 else 0, int(time.time())),
                 )
                 db.commit()
                 tg_api_json(
                     "sendMessage",
-                    {"chat_id": chat_id, "text": f"🎟 Promo-kod yaratildi!\nKod: <code>{code}</code>\nLimit: <b>{uses} kishi</b>", "parse_mode": "HTML"},
+                    {
+                        "chat_id": chat_id,
+                        "text": f"🎟 Promo-kod yaratildi!\nKod: <code>{code}</code>\nChegirma: <b>{pct}%</b>\nLimit: <b>{uses} kishi</b>",
+                        "parse_mode": "HTML",
+                    },
                     token=bt,
                 )
             except Exception:
@@ -414,11 +435,21 @@ def handle_telegram_webhook(update: Dict[str, Any], site_url: str = "https://ant
     # Default /start or student message
     cfg = get_settings(include_secrets=False)
     price = int(cfg.get("price_uzs") or 24990)
+    feat = get_featured_promo(price)
+    if feat and feat["remaining"] > 0:
+        price_block = (
+            f"🔥 <b>AKSIYA: Birinchi {feat['max_uses']} kishiga {feat['discount_percent']}% chegirma!</b>\n"
+            f"💎 Narxi: <s>{price:,} so'm</s> → <b>{feat['final_price_uzs']:,} so'm</b>\n"
+            f"🎟 Promo-kod: <code>{_esc_html(feat['code'])}</code> (Qoldi: <b>{feat['remaining']}/{feat['max_uses']} joy</b>)\n"
+        )
+    else:
+        price_block = f"💎 Bir martalik to'liq kirish: <b>{price:,} so'm</b>\n"
+
     welcome = (
         f"👋 Salom, <b>{_esc_html(first_name)}</b>!\n\n"
         f"🎓 <b>{cfg.get('platform_name', 'AntiUniTest')}</b> — istalgan OTM test bazasini (.docx / .txt) mavzularga ajratib, "
-        f"<b>Anki + Imtihon simulyatori + 🏆 Reyting</b> orqali tez yodlash platformasi!\n\n"
-        f"💎 Bir martalik to'liq kirish: <b>{price:,} so'm</b>\n"
+        f"<b>Anki + AI yodlash logikasi + Imtihon simulyatori + 🏆 Reyting</b> orqali tez yodlash platformasi!\n\n"
+        f"{price_block}\n"
         f"Pastdagi tugma orqali platformaga kiring:"
     )
     markup = {

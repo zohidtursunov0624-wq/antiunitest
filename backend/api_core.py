@@ -16,6 +16,7 @@ from database import (
     create_session,
     ensure_db_ready,
     get_db,
+    get_featured_promo,
     get_leaderboard,
     get_settings,
     get_user_by_token,
@@ -211,6 +212,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/config":
             cfg = get_settings(include_secrets=False)
+            base_price = int(cfg.get("price_uzs") or 24990)
             pending_cnt = 0
             if user and user.get("is_admin"):
                 db = get_db()
@@ -218,7 +220,16 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                     pending_cnt = int(db.fetchone("SELECT COUNT(*) AS c FROM payment_requests WHERE status = 'pending'")["c"])
                 finally:
                     db.close()
-            self._send_json(200, {"ok": True, "settings": cfg, "user": user, "pending_receipts_count": pending_cnt})
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "settings": cfg,
+                    "user": user,
+                    "pending_receipts_count": pending_cnt,
+                    "featured_promo": get_featured_promo(base_price),
+                },
+            )
             return
 
         if path == "/api/payments/my-status":
@@ -551,8 +562,8 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
                 return
             code = str(body.get("code") or "")
-            ok, msg = redeem_promo_code(user["id"], code)
-            self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
+            res = redeem_promo_code(user["id"], code)
+            self._send_json(200 if res.get("ok") else 400, res)
             return
 
         if path == "/api/cards/explain":
@@ -588,7 +599,8 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 return
             receipt_b64 = str(body.get("receipt_data_url") or "")
             note = str(body.get("sender_note") or "")
-            ok, msg, req_id = submit_payment_receipt(user["id"], receipt_b64, note)
+            promo_code = str(body.get("promo_code") or "")
+            ok, msg, req_id = submit_payment_receipt(user["id"], receipt_b64, note, promo_code)
             if ok and req_id:
                 try:
                     notify_admins_new_receipt(req_id)
@@ -640,21 +652,43 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/admin/promos/create":
                 code = str(body.get("code") or "").strip().upper()
-                max_uses = max(1, int(body.get("max_uses") or 1))
+                max_uses = max(1, int(body.get("max_uses") or 15))
+                discount_percent = max(1, min(100, int(body.get("discount_percent") or 50)))
+                is_featured = 1 if body.get("is_featured") else 0
                 if len(code) < 3:
                     self._send_json(400, {"ok": False, "error": "Promo-kod kamida 3 ta belgidan iborat bo'lsin."})
                     return
                 with DB_LOCK:
                     db = get_db()
                     try:
+                        if is_featured:
+                            db.execute("UPDATE promo_codes SET is_featured = 0 WHERE is_featured = 1")
                         db.execute(
-                            "INSERT INTO promo_codes (code, max_uses, used_count, is_active, created_at) VALUES (?, ?, 0, 1, ?)",
-                            (code, max_uses, int(time.time())),
+                            """
+                            INSERT INTO promo_codes (code, max_uses, used_count, discount_percent, is_featured, is_active, created_at)
+                            VALUES (?, ?, 0, ?, ?, 1, ?)
+                            """,
+                            (code, max_uses, discount_percent, is_featured, int(time.time())),
                         )
                         db.commit()
                     except Exception:
                         self._send_json(400, {"ok": False, "error": "Bu promo-kod allaqachon mavjud."})
                         return
+                    finally:
+                        db.close()
+                self._send_json(200, {"ok": True})
+                return
+
+            if path == "/api/admin/promos/toggle-featured":
+                pid = int(body.get("id") or 0)
+                make_feat = 1 if body.get("is_featured") else 0
+                with DB_LOCK:
+                    db = get_db()
+                    try:
+                        if make_feat:
+                            db.execute("UPDATE promo_codes SET is_featured = 0 WHERE is_featured = 1")
+                        db.execute("UPDATE promo_codes SET is_featured = ? WHERE id = ?", (make_feat, pid))
+                        db.commit()
                     finally:
                         db.close()
                 self._send_json(200, {"ok": True})
@@ -919,7 +953,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
 
             pay_requests = db.fetchall(
                 """
-                SELECT pr.id, pr.user_id, u.full_name, u.phone, pr.amount_uzs, pr.sender_note,
+                SELECT pr.id, pr.user_id, u.full_name, u.phone, pr.amount_uzs, pr.promo_code, pr.sender_note,
                        pr.receipt_data_url, pr.status, pr.admin_note, pr.created_at, pr.reviewed_at
                 FROM payment_requests pr
                 JOIN users u ON u.id = pr.user_id

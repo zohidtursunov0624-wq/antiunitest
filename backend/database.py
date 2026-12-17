@@ -317,18 +317,41 @@ def ensure_db_ready() -> None:
             for stmt in SCHEMA_TABLES_COMMON:
                 db.execute(stmt.replace("{PK}", pk_type))
 
-            # Migration: AI explanation cache column
+            # Migrations: AI explanation cache + Discount Promo Codes
             if db.is_pg:
                 db.execute("ALTER TABLE cards ADD COLUMN IF NOT EXISTS explain_json TEXT NOT NULL DEFAULT ''")
+                db.execute("ALTER TABLE promo_codes ADD COLUMN IF NOT EXISTS discount_percent INTEGER NOT NULL DEFAULT 100")
+                db.execute("ALTER TABLE promo_codes ADD COLUMN IF NOT EXISTS is_featured INTEGER NOT NULL DEFAULT 0")
+                db.execute("ALTER TABLE payment_requests ADD COLUMN IF NOT EXISTS promo_code TEXT NOT NULL DEFAULT ''")
             else:
-                cols = [r["name"] for r in db.fetchall("PRAGMA table_info(cards)")]
-                if "explain_json" not in cols:
+                cols_c = [r["name"] for r in db.fetchall("PRAGMA table_info(cards)")]
+                if "explain_json" not in cols_c:
                     db.execute("ALTER TABLE cards ADD COLUMN explain_json TEXT NOT NULL DEFAULT ''")
+                cols_p = [r["name"] for r in db.fetchall("PRAGMA table_info(promo_codes)")]
+                if "discount_percent" not in cols_p:
+                    db.execute("ALTER TABLE promo_codes ADD COLUMN discount_percent INTEGER NOT NULL DEFAULT 100")
+                if "is_featured" not in cols_p:
+                    db.execute("ALTER TABLE promo_codes ADD COLUMN is_featured INTEGER NOT NULL DEFAULT 0")
+                cols_pr = [r["name"] for r in db.fetchall("PRAGMA table_info(payment_requests)")]
+                if "promo_code" not in cols_pr:
+                    db.execute("ALTER TABLE payment_requests ADD COLUMN promo_code TEXT NOT NULL DEFAULT ''")
 
             for k, v in DEFAULT_SETTINGS.items():
                 db.execute(
                     "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
                     (k, v),
+                )
+
+            # Seed initial 'First 15 students 50% discount' promo (START50) if promo_codes table is empty
+            p_cnt = db.fetchone("SELECT COUNT(*) AS c FROM promo_codes")
+            if p_cnt and int(p_cnt["c"]) == 0:
+                db.execute(
+                    """
+                    INSERT INTO promo_codes (code, max_uses, used_count, discount_percent, is_featured, is_active, created_at)
+                    VALUES ('START50', 15, 0, 50, 1, 1, ?)
+                    ON CONFLICT(code) DO NOTHING
+                    """,
+                    (int(time.time()),),
                 )
 
             admin = db.fetchone("SELECT id FROM users WHERE is_admin = 1 LIMIT 1")
@@ -348,6 +371,35 @@ def ensure_db_ready() -> None:
             _DB_INITIALIZED = True
         finally:
             db.close()
+
+
+def get_featured_promo(base_price_uzs: int) -> Optional[Dict[str, Any]]:
+    db = get_db()
+    try:
+        row = db.fetchone(
+            """
+            SELECT code, max_uses, used_count, discount_percent
+            FROM promo_codes
+            WHERE is_active = 1 AND is_featured = 1 AND used_count < max_uses
+            ORDER BY id DESC LIMIT 1
+            """
+        )
+        if not row:
+            return None
+        pct = max(1, min(100, int(row["discount_percent"] or 50)))
+        final_p = round(base_price_uzs * (100 - pct) / 100)
+        rem = max(0, int(row["max_uses"]) - int(row["used_count"]))
+        return {
+            "code": row["code"],
+            "discount_percent": pct,
+            "max_uses": int(row["max_uses"]),
+            "used_count": int(row["used_count"]),
+            "remaining": rem,
+            "original_price_uzs": base_price_uzs,
+            "final_price_uzs": final_p,
+        }
+    finally:
+        db.close()
 
 
 def get_settings(include_secrets: bool = False) -> Dict[str, str]:

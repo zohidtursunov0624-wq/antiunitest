@@ -38,6 +38,11 @@
     <!-- VIEW 1: HOME / LIBRARY + MINI LIVE LEADERBOARD                   -->
     <!-- ================================================================ -->
     <section id="viewLibrary">
+      <div id="heroPromoBanner" class="hidden" style="margin-bottom:14px; padding:13px 18px; border-radius:16px; background:linear-gradient(135deg, rgba(245,158,11,0.22), rgba(244,63,94,0.16)); border:1.5px solid var(--amber); display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap">
+        <div style="font-size:13.5px; line-height:1.45" id="heroPromoText"></div>
+        <button class="btn btn-amber" id="btnHeroApplyPromo">🔥 50% Chegirma bilan olish →</button>
+      </div>
+
       <div class="hero">
         <div>
           <span class="badge badge-primary" style="margin-bottom:8px">🔥 Imtihonlarga 3 barobar tez tayyorlaning</span>
@@ -516,15 +521,32 @@
       </div>
 
       <div class="card">
-        <h3 style="font-size:16px; font-weight:800; margin-bottom:12px">🎟 Aktivatsiya / Promo-kodlar</h3>
-        <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px">
-          <input class="input" id="admPromoCode" style="max-width:220px" placeholder="KOD (masalan: IMTIHON2026)" />
-          <input class="input" id="admPromoUses" type="number" value="1" style="max-width:140px" placeholder="Limit soni" />
-          <button class="btn btn-green" id="btnCreatePromo">+ Kod yaratish</button>
+        <h3 style="font-size:16px; font-weight:800; margin-bottom:6px">🎟 Chegirma (50% Skidka) va VIP (100%) Promo-kodlar</h3>
+        <p style="font-size:12.5px; color:var(--muted); margin-bottom:12px">
+          Masalan: birinchi <b>15 kishiga 50% chegirma</b> uchun Limit = <code>15</code>, Chegirma = <code>50</code>% qo'ying (100% qo'ysangiz to'lovsiz to'g'ridan-to'g'ri VIP Premium ochadi).
+        </p>
+        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; margin-bottom:14px">
+          <div>
+            <label class="label">Promo-kod</label>
+            <input class="input" id="admPromoCode" style="max-width:190px" placeholder="START50" />
+          </div>
+          <div>
+            <label class="label">Necha kishiga (Limit)</label>
+            <input class="input" id="admPromoUses" type="number" value="15" min="1" style="max-width:140px" />
+          </div>
+          <div>
+            <label class="label">Chegirma foizi (%)</label>
+            <input class="input" id="admPromoPct" type="number" value="50" min="1" max="100" style="max-width:140px" />
+          </div>
+          <label style="display:inline-flex; align-items:center; gap:7px; font-size:12.5px; font-weight:700; color:var(--amber); cursor:pointer; padding-bottom:9px">
+            <input type="checkbox" id="admPromoFeatured" checked />
+            <span>🔥 Aksiya bannerida ko'rsatish</span>
+          </label>
+          <button class="btn btn-green" id="btnCreatePromo" style="margin-bottom:2px">+ Kod yaratish</button>
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Kod</th><th>Ishlatildi</th><th>Holati</th><th>Amal</th></tr></thead>
+            <thead><tr><th>Kod</th><th>Chegirma</th><th>Joylar (Band / Limit)</th><th>Aksiya banneri</th><th>Holati</th><th>Amal</th></tr></thead>
             <tbody id="admPromosTable"></tbody>
           </table>
         </div>
@@ -685,6 +707,12 @@
 
       <!-- Live Pending / Rejected Receipt Status Banner -->
       <div id="payReqStatusBanner" class="hidden" style="margin-bottom:12px; padding:12px 14px; border-radius:12px; font-size:13px"></div>
+
+      <!-- Featured First-15 50% Discount Callout inside Pay Modal -->
+      <div id="modalFeaturedPromoBox" class="hidden" style="margin-bottom:12px; padding:12px 14px; border-radius:13px; background:var(--amber-soft); border:1.5px solid var(--amber); display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap">
+        <div style="font-size:12.5px; line-height:1.4" id="modalFeaturedPromoText"></div>
+        <button class="btn btn-amber" style="padding:6px 12px; font-size:12px" id="btnModalQuickApplyPromo">🔥 Qo'llash</button>
+      </div>
 
       <!-- STEP 1: BANK CARD BOX -->
       <div style="background:linear-gradient(135deg, rgba(59,130,246,0.18), rgba(16,185,129,0.14)); border:1px solid var(--primary); border-radius:16px; padding:16px; margin-bottom:14px">

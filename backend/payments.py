@@ -6,7 +6,7 @@ import time
 import urllib.parse
 from typing import Any, Dict, Optional, Tuple
 
-from database import DB_LOCK, get_db, get_settings
+from database import DB_LOCK, get_db, get_featured_promo, get_settings
 
 PAYME_TIMEOUT_MS = 43_200_000  # 12 hours
 
@@ -70,17 +70,22 @@ def build_checkout_urls(user: Dict[str, Any], base_url: str) -> Dict[str, Any]:
         "click_url": click_url,
         "payme_url": payme_url,
         "latest_request": latest_req,
+        "featured_promo": get_featured_promo(price_uzs),
     }
 
 
-def submit_payment_receipt(user_id: int, receipt_data_url: str, sender_note: str) -> Tuple[bool, str, Optional[int]]:
+def submit_payment_receipt(
+    user_id: int, receipt_data_url: str, sender_note: str, promo_code: str = ""
+) -> Tuple[bool, str, Optional[int]]:
     if not receipt_data_url or not receipt_data_url.startswith("data:"):
         return False, "Iltimos, to'lov cheki rasmini (skrinshotini) tanlang.", None
     if len(receipt_data_url) > 6 * 1024 * 1024:
         return False, "Chek rasmi hajmi juda katta.", None
 
     cfg = get_settings(include_secrets=False)
-    price_uzs = int(cfg.get("price_uzs") or 24990)
+    base_price_uzs = int(cfg.get("price_uzs") or 24990)
+    final_price_uzs = base_price_uzs
+    clean_promo = promo_code.strip().upper()
     now = int(time.time())
 
     with DB_LOCK:
@@ -93,22 +98,43 @@ def submit_payment_receipt(user_id: int, receipt_data_url: str, sender_note: str
                 return True, "Sizda Premium kirish allaqachon faol!", None
 
             pending = db.fetchone(
-                "SELECT id FROM payment_requests WHERE user_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1",
+                "SELECT id, promo_code FROM payment_requests WHERE user_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1",
                 (user_id,),
             )
+            already_reserved_code = (pending["promo_code"] if pending and pending.get("promo_code") else "").upper()
+
+            if clean_promo:
+                promo = db.fetchone(
+                    "SELECT * FROM promo_codes WHERE UPPER(code) = ? AND is_active = 1",
+                    (clean_promo,),
+                )
+                if not promo:
+                    return False, "Kiritilgan promo-kod topilmadi.", None
+                if clean_promo != already_reserved_code and int(promo["used_count"]) >= int(promo["max_uses"]):
+                    return False, f"Afsuski, '{clean_promo}' promo-kodi uchun ajratilgan {promo['max_uses']} ta joy to'ldi!", None
+                pct = max(1, min(99, int(promo.get("discount_percent") or 50)))
+                final_price_uzs = round(base_price_uzs * (100 - pct) / 100)
+                if clean_promo != already_reserved_code:
+                    db.execute("UPDATE promo_codes SET used_count = used_count + 1 WHERE id = ?", (promo["id"],))
+                    if already_reserved_code:
+                        db.execute(
+                            "UPDATE promo_codes SET used_count = CASE WHEN used_count > 0 THEN used_count - 1 ELSE 0 END WHERE UPPER(code) = ?",
+                            (already_reserved_code,),
+                        )
+
             if pending:
                 req_id = int(pending["id"])
                 db.execute(
-                    "UPDATE payment_requests SET receipt_data_url = ?, sender_note = ?, created_at = ? WHERE id = ?",
-                    (receipt_data_url, sender_note.strip()[:200], now, req_id),
+                    "UPDATE payment_requests SET amount_uzs = ?, promo_code = ?, receipt_data_url = ?, sender_note = ?, created_at = ? WHERE id = ?",
+                    (final_price_uzs, clean_promo or already_reserved_code, receipt_data_url, sender_note.strip()[:200], now, req_id),
                 )
             else:
                 req_id = db.insert_id(
                     """
-                    INSERT INTO payment_requests (user_id, amount_uzs, sender_note, receipt_data_url, status, created_at)
-                    VALUES (?, ?, ?, ?, 'pending', ?)
+                    INSERT INTO payment_requests (user_id, amount_uzs, promo_code, sender_note, receipt_data_url, status, created_at)
+                    VALUES (?, ?, ?, ?, ?, 'pending', ?)
                     """,
-                    (user_id, price_uzs, sender_note.strip()[:200], receipt_data_url, now),
+                    (user_id, final_price_uzs, clean_promo, sender_note.strip()[:200], receipt_data_url, now),
                 )
             db.commit()
             return True, "To'lov chekingiz adminga yuborildi! Tasdiqlanishi bilan Premium avtomatik yoqiladi.", req_id
@@ -147,12 +173,20 @@ def review_payment_receipt(request_id: int, action: str, admin_note: str = "") -
                             int(req["amount_uzs"]) * 100,
                             now_ms,
                             now_ms,
-                            json.dumps({"request_id": request_id, "note": req["sender_note"]}, ensure_ascii=False),
+                            json.dumps(
+                                {"request_id": request_id, "promo_code": req.get("promo_code", ""), "note": req["sender_note"]},
+                                ensure_ascii=False,
+                            ),
                         ),
                     )
                 db.commit()
                 return True, "To'lov tasdiqlandi va talabaga Premium yoqildi!"
 
+            if req["status"] == "pending" and req.get("promo_code"):
+                db.execute(
+                    "UPDATE promo_codes SET used_count = CASE WHEN used_count > 0 THEN used_count - 1 ELSE 0 END WHERE UPPER(code) = ?",
+                    (str(req["promo_code"]).upper(),),
+                )
             db.execute(
                 "UPDATE payment_requests SET status = 'rejected', admin_note = ?, reviewed_at = ? WHERE id = ?",
                 (admin_note.strip() or "Chek tasdiqlanmadi", now, request_id),
@@ -509,41 +543,61 @@ def complete_sandbox_payment(user_id: int, provider: str = "sandbox") -> bool:
             db.close()
 
 
-def redeem_promo_code(user_id: int, code: str) -> Tuple[bool, str]:
+def redeem_promo_code(user_id: int, code: str) -> Dict[str, Any]:
     clean = code.strip().upper()
     if not clean:
-        return False, "Promo-kodni kiriting."
+        return {"ok": False, "message": "Promo-kodni kiriting."}
 
+    cfg = get_settings(include_secrets=False)
+    base_price_uzs = int(cfg.get("price_uzs") or 24990)
     now = int(time.time())
     now_ms = _now_ms()
+
     with DB_LOCK:
         db = get_db()
         try:
             user = db.fetchone("SELECT id, is_paid FROM users WHERE id = ?", (user_id,))
             if not user:
-                return False, "Foydalanuvchi topilmadi."
+                return {"ok": False, "message": "Foydalanuvchi topilmadi."}
             if user["is_paid"]:
-                return True, "Sizda to'liq kirish allaqachon faol!"
+                return {"ok": True, "type": "free", "message": "Sizda to'liq kirish allaqachon faol!"}
 
             promo = db.fetchone(
                 "SELECT * FROM promo_codes WHERE UPPER(code) = ? AND is_active = 1",
                 (clean,),
             )
             if not promo:
-                return False, "Bunday promo-kod topilmadi yoki muddati tugagan."
-            if promo["used_count"] >= promo["max_uses"]:
-                return False, "Ushbu promo-koddan foydalanish limiti tugagan."
+                return {"ok": False, "message": "Bunday promo-kod topilmadi yoki muddati tugagan."}
+            if int(promo["used_count"]) >= int(promo["max_uses"]):
+                return {"ok": False, "message": f"Afsuski, bu promo-kod uchun ajratilgan {promo['max_uses']} ta joy to'ldi!"}
 
-            db.execute("UPDATE promo_codes SET used_count = used_count + 1 WHERE id = ?", (promo["id"],))
-            db.execute("UPDATE users SET is_paid = 1, paid_at = ? WHERE id = ?", (now, user_id))
-            db.execute(
-                """
-                INSERT INTO transactions (provider, external_id, user_id, amount_tiyin, state, create_time, perform_time, raw_json)
-                VALUES ('promo', ?, ?, 0, 2, ?, ?, ?)
-                """,
-                (clean, user_id, now_ms, now_ms, json.dumps({"promo_code": clean})),
-            )
-            db.commit()
-            return True, "Tabriklaymiz! To'liq Premium kirish faollashtirildi!"
+            pct = max(1, min(100, int(promo.get("discount_percent") or 100)))
+            if pct >= 100:
+                db.execute("UPDATE promo_codes SET used_count = used_count + 1 WHERE id = ?", (promo["id"],))
+                db.execute("UPDATE users SET is_paid = 1, paid_at = ? WHERE id = ?", (now, user_id))
+                db.execute(
+                    """
+                    INSERT INTO transactions (provider, external_id, user_id, amount_tiyin, state, create_time, perform_time, raw_json)
+                    VALUES ('promo', ?, ?, 0, 2, ?, ?, ?)
+                    """,
+                    (clean, user_id, now_ms, now_ms, json.dumps({"promo_code": clean})),
+                )
+                db.commit()
+                return {"ok": True, "type": "free", "message": "🎉 Tabriklaymiz! 100% Promo-kod bilan Premium faollashtirildi!"}
+
+            final_price = round(base_price_uzs * (100 - pct) / 100)
+            rem = max(0, int(promo["max_uses"]) - int(promo["used_count"]))
+            return {
+                "ok": True,
+                "type": "discount",
+                "code": promo["code"],
+                "discount_percent": pct,
+                "original_price_uzs": base_price_uzs,
+                "final_price_uzs": final_price,
+                "remaining": rem,
+                "max_uses": int(promo["max_uses"]),
+                "message": f"🔥 {pct}% chegirma qo'llandi! Endi kartaga {final_price:,} so'm o'tkazib chek yuklang (Qoldi: {rem}/{promo['max_uses']} joy)",
+            }
         finally:
             db.close()
+

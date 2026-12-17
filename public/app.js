@@ -110,20 +110,28 @@
   let pendingReceiptsCount = 0;
   let pendingReceiptDataUrl = "";
   let payPollTimer = null;
+  let featuredPromo = null;
+  let appliedPromo = null;
+  let pendingAutoApplyPromoCode = "";
 
-  async function bootApp() {
-    initTheme();
+  async function refreshConfigState() {
     const { data } = await api("/api/config");
     if (data.ok) {
       appSettings = data.settings || appSettings;
       currentUser = data.user || null;
       pendingReceiptsCount = Number(data.pending_receipts_count || 0);
+      featuredPromo = data.featured_promo || null;
       if (!currentUser && authToken) {
         authToken = "";
         localStorage.removeItem(TOKEN_KEY);
       }
     }
     applyBrandingAndAuthUI();
+  }
+
+  async function bootApp() {
+    initTheme();
+    await refreshConfigState();
     await Promise.all([loadLibraryDecks(), loadHomeLeaderboard()]);
 
     const params = new URLSearchParams(window.location.search);
@@ -139,18 +147,42 @@
 
   function applyBrandingAndAuthUI() {
     const pName = appSettings.platform_name || "AntiUniTest";
-    const priceFmt = fmtUzs(appSettings.price_uzs || 24990);
+    const basePriceNum = Number(appSettings.price_uzs || 24990);
+    const priceFmt = fmtUzs(basePriceNum);
     document.title = `${pName} — Universal Imtihon Bazalari & Anki`;
     $("uiPlatformName").textContent = pName;
-    $("payPriceLabel").textContent = priceFmt;
-    document.querySelectorAll(".dyn-price-inline").forEach(el => (el.textContent = priceFmt));
+    if (!appliedPromo) {
+      $("payPriceLabel").textContent = priceFmt;
+    }
 
     const isPaid = Boolean(currentUser && (currentUser.is_paid || currentUser.is_admin));
+    const hasActiveFeatured = Boolean(!isPaid && featuredPromo && featuredPromo.remaining > 0);
+
+    const inlinePriceText = hasActiveFeatured
+      ? `${fmtUzs(featuredPromo.final_price_uzs)} (${featuredPromo.discount_percent}% chegirma bilan!)`
+      : priceFmt;
+    document.querySelectorAll(".dyn-price-inline").forEach(el => (el.textContent = inlinePriceText));
+
     $("badgePremium").classList.toggle("hidden", !isPaid);
     $("btnNavUpgrade").classList.toggle("hidden", isPaid);
-    $("btnNavUpgrade").textContent = `💎 ${priceFmt} • Ochish`;
     $("btnHeroBuy").classList.toggle("hidden", isPaid);
-    $("btnHeroBuy").textContent = `💎 To'liq kirish (${priceFmt})`;
+
+    if (hasActiveFeatured) {
+      $("btnNavUpgrade").textContent = `🔥 ${fmtUzs(featuredPromo.final_price_uzs)} (-${featuredPromo.discount_percent}%)`;
+      $("btnHeroBuy").textContent = `💎 To'liq kirish (${fmtUzs(featuredPromo.final_price_uzs)} • -${featuredPromo.discount_percent}%)`;
+      $("heroPromoBanner").classList.remove("hidden");
+      $("heroPromoText").innerHTML =
+        `🔥 <b>MAXSUS AKSIYA:</b> Birinchi <b>${featuredPromo.max_uses} kishiga ${featuredPromo.discount_percent}% chegirma!</b> ` +
+        `<s style="color:var(--muted)">${fmtUzs(featuredPromo.original_price_uzs)}</s> ` +
+        `<b style="color:var(--green); font-size:15px">${fmtUzs(featuredPromo.final_price_uzs)}</b> · ` +
+        `Qoldi: <span class="badge badge-amber">${featuredPromo.remaining} / ${featuredPromo.max_uses} ta joy</span> · ` +
+        `Promo-kod: <b><code>${esc(featuredPromo.code)}</code></b>`;
+      $("btnHeroApplyPromo").textContent = `🔥 ${featuredPromo.discount_percent}% Chegirma bilan olish →`;
+    } else {
+      $("btnNavUpgrade").textContent = `💎 ${priceFmt} • Ochish`;
+      $("btnHeroBuy").textContent = `💎 To'liq kirish (${priceFmt})`;
+      $("heroPromoBanner").classList.add("hidden");
+    }
 
     const isAdmin = Boolean(currentUser && currentUser.is_admin);
     $("btnNavAdmin").classList.toggle("hidden", !isAdmin);
@@ -1229,6 +1261,11 @@
     showToast(`Xush kelibsiz, ${currentUser.full_name}!`);
     await Promise.all([loadLibraryDecks(), loadHomeLeaderboard()]);
     if (activeDeckData) openDeck(activeDeckData.deck.id);
+    if (pendingAutoApplyPromoCode) {
+      const autoCode = pendingAutoApplyPromoCode;
+      pendingAutoApplyPromoCode = "";
+      openPayModal(autoCode);
+    }
   }
 
   // ------------------------------------------------------------------
@@ -1256,6 +1293,42 @@
     }
   }
 
+  function renderModalPayPricing(basePriceUzs) {
+    const priceLabel = $("payPriceLabel");
+    const box = $("modalFeaturedPromoBox");
+    const txt = $("modalFeaturedPromoText");
+    const btnQuick = $("btnModalQuickApplyPromo");
+
+    if (appliedPromo) {
+      priceLabel.innerHTML =
+        `<s style="font-size:13px; color:var(--muted); font-weight:600; margin-right:6px">${fmtUzs(appliedPromo.original_price_uzs)}</s>` +
+        `${fmtUzs(appliedPromo.final_price_uzs)}`;
+      box.classList.remove("hidden");
+      box.style.background = "var(--green-soft)";
+      box.style.border = "1.5px solid var(--green)";
+      txt.innerHTML =
+        `✅ <b><code>${esc(appliedPromo.code)}</code> (-${appliedPromo.discount_percent}%)</b> chegirma qo'llandi! ` +
+        `Endi kartaga atigi <b>${fmtUzs(appliedPromo.final_price_uzs)}</b> o'tkazib chek yuklang.`;
+      btnQuick.classList.add("hidden");
+      return;
+    }
+
+    priceLabel.textContent = fmtUzs(basePriceUzs);
+    if (featuredPromo && featuredPromo.remaining > 0) {
+      box.classList.remove("hidden");
+      box.style.background = "var(--amber-soft)";
+      box.style.border = "1.5px solid var(--amber)";
+      txt.innerHTML =
+        `🔥 <b>Birinchi ${featuredPromo.max_uses} kishiga ${featuredPromo.discount_percent}% chegirma!</b> ` +
+        `(Qoldi: <b>${featuredPromo.remaining}/${featuredPromo.max_uses} joy</b>) · ` +
+        `Narxi: <b>${fmtUzs(featuredPromo.final_price_uzs)}</b>`;
+      btnQuick.textContent = `🔥 ${featuredPromo.discount_percent}% Chegirmani qo'llash (${featuredPromo.code})`;
+      btnQuick.classList.remove("hidden");
+    } else {
+      box.classList.add("hidden");
+    }
+  }
+
   function startPaymentStatusPoll() {
     clearInterval(payPollTimer);
     payPollTimer = setInterval(async () => {
@@ -1279,8 +1352,14 @@
     }, 8000);
   }
 
-  async function openPayModal() {
+  async function openPayModal(autoPromoCode = "") {
+    const wantedPromo = typeof autoPromoCode === "string" ? autoPromoCode.trim() : "";
     if (!currentUser) {
+      if (wantedPromo) {
+        pendingAutoApplyPromoCode = wantedPromo;
+      } else if (featuredPromo && featuredPromo.remaining > 0) {
+        pendingAutoApplyPromoCode = featuredPromo.code;
+      }
       openAuthModal(true);
       showToast("To'lov qilishdan oldin ism va telefoningiz bilan 3 soniyada ro'yxatdan o'ting!");
       return;
@@ -1292,11 +1371,14 @@
     $("imgReceiptPreview").classList.add("hidden");
     $("uiCardNumber").textContent = appSettings.card_number || "9860 1201 1250 9787";
     $("uiCardHolder").textContent = appSettings.card_holder || "Zohidjon Tursunov";
+    renderModalPayPricing(Number(appSettings.price_uzs || 24990));
     $("modalPay").classList.remove("hidden");
 
     const { data } = await api("/api/payments/checkout");
     if (data.ok) {
-      $("payPriceLabel").textContent = fmtUzs(data.price_uzs);
+      featuredPromo = data.featured_promo || null;
+      applyBrandingAndAuthUI();
+      renderModalPayPricing(data.price_uzs);
       $("uiCardNumber").textContent = data.card_number || "9860 1201 1250 9787";
       $("uiCardHolder").textContent = data.card_holder || "Zohidjon Tursunov";
       renderPayRequestBanner(data.latest_request);
@@ -1307,6 +1389,11 @@
       $("lnkPayPayme").classList.toggle("hidden", !data.payme_enabled);
       if (data.click_enabled) $("lnkPayClick").href = data.click_url;
       if (data.payme_enabled) $("lnkPayPayme").href = data.payme_url;
+
+      if (wantedPromo && (!appliedPromo || appliedPromo.code.toUpperCase() !== wantedPromo.toUpperCase())) {
+        $("inpPromoRedeem").value = wantedPromo;
+        await redeemPromo();
+      }
     }
   }
 
@@ -1357,6 +1444,7 @@
       body: JSON.stringify({
         receipt_data_url: pendingReceiptDataUrl,
         sender_note: $("inpReceiptNote").value.trim(),
+        promo_code: appliedPromo ? appliedPromo.code : "",
       }),
     });
 
@@ -1370,6 +1458,7 @@
 
     showToast("✅ Chekingiz yuborildi! Admin tekshirishi bilan Premium avtomatik yonadi.");
     renderPayRequestBanner({ status: "pending" });
+    await refreshConfigState();
   }
 
   async function redeemPromo() {
@@ -1381,14 +1470,21 @@
     const msgEl = $("promoMsg");
     msgEl.textContent = data.message || data.error || "";
     msgEl.style.color = data.ok ? "var(--green)" : "var(--rose)";
-    if (data.ok) {
-      currentUser.is_paid = 1;
-      applyBrandingAndAuthUI();
-      setTimeout(() => {
-        $("modalPay").classList.add("hidden");
-        if (activeDeckData) openDeck(activeDeckData.deck.id);
-      }, 900);
+    if (!data.ok) return;
+
+    if (data.type === "discount") {
+      appliedPromo = data;
+      renderModalPayPricing(data.original_price_uzs);
+      showToast(`🔥 ${data.discount_percent}% chegirma qo'llandi! Summa: ${fmtUzs(data.final_price_uzs)}`);
+      return;
     }
+
+    currentUser.is_paid = 1;
+    applyBrandingAndAuthUI();
+    setTimeout(() => {
+      $("modalPay").classList.add("hidden");
+      if (activeDeckData) openDeck(activeDeckData.deck.id);
+    }, 900);
   }
 
   // ------------------------------------------------------------------
@@ -1404,7 +1500,7 @@
     }
 
     pendingReceiptsCount = Number(data.stats.pending_receipts || 0);
-    applyBrandingAndAuthUI();
+    await refreshConfigState();
 
     $("admTotalUsers").textContent = data.stats.total_users;
     $("admPaidUsers").textContent = data.stats.paid_users;
@@ -1438,12 +1534,15 @@
         : r.status === "approved"
         ? '<span class="badge badge-green">✓ Tasdiqlangan</span>'
         : '<span class="badge badge-rose">✕ Rad etilgan</span>';
+      const promoBadge = r.promo_code
+        ? `<br><span class="badge badge-amber" style="margin-top:3px">🎟 ${esc(r.promo_code)}</span>`
+        : "";
 
       return `
         <tr style="${r.status === "pending" ? "background:var(--amber-soft)" : ""}">
           <td><b>#${r.id}</b><br><span style="font-size:11px; color:var(--muted)">${esc(dt)}</span></td>
           <td><b>${esc(r.full_name)}</b><br><span style="font-size:11.5px; color:var(--muted)">${esc(r.phone)}</span></td>
-          <td><b>${fmtUzs(r.amount_uzs)}</b>${r.sender_note ? `<br><span style="font-size:11.5px; color:var(--muted)">${esc(r.sender_note)}</span>` : ""}</td>
+          <td><b>${fmtUzs(r.amount_uzs)}</b>${promoBadge}${r.sender_note ? `<br><span style="font-size:11.5px; color:var(--muted)">${esc(r.sender_note)}</span>` : ""}</td>
           <td>
             <button class="btn btn-outline" style="padding:4px 10px" data-zoom-req="${r.id}">🖼 Chekni ko'rish</button>
           </td>
@@ -1488,14 +1587,43 @@
       });
     });
 
-    $("admPromosTable").innerHTML = (data.promos || []).map(p => `
-      <tr>
-        <td><b>${esc(p.code)}</b></td>
-        <td>${p.used_count} / ${p.max_uses}</td>
-        <td>${p.used_count < p.max_uses ? '<span class="badge badge-green">Faol</span>' : '<span class="badge badge-muted">Tugagan</span>'}</td>
-        <td><button class="btn btn-danger" style="padding:4px 9px" data-del-promo="${p.id}">O'chirish</button></td>
-      </tr>
-    `).join("") || `<tr><td colspan="4" style="color:var(--muted)">Promo-kodlar yo'q</td></tr>`;
+    const basePriceNum = Number(s.price_uzs || 24990);
+    $("admPromosTable").innerHTML = (data.promos || []).map(p => {
+      const pct = Number(p.discount_percent || 100);
+      const discPrice = Math.round(basePriceNum * (100 - pct) / 100);
+      const rem = Math.max(0, Number(p.max_uses) - Number(p.used_count));
+      const pctBadge = pct >= 100
+        ? '<span class="badge badge-primary">100% (Bepul VIP)</span>'
+        : `<span class="badge badge-amber">-${pct}% (${fmtUzs(discPrice)})</span>`;
+      const featBtn = p.is_featured
+        ? `<button class="btn btn-amber" style="padding:4px 9px; font-size:11.5px" data-feat-promo="${p.id}" data-feat-val="0">🔥 Bannerda faol</button>`
+        : `<button class="btn btn-outline" style="padding:4px 9px; font-size:11.5px" data-feat-promo="${p.id}" data-feat-val="1">Bannerga qo'yish</button>`;
+
+      return `
+        <tr>
+          <td><b><code>${esc(p.code)}</code></b></td>
+          <td>${pctBadge}</td>
+          <td><b>${p.used_count} / ${p.max_uses}</b> <span style="font-size:11.5px; color:var(--muted)">(Qoldi: ${rem})</span></td>
+          <td>${featBtn}</td>
+          <td>${p.used_count < p.max_uses ? '<span class="badge badge-green">Faol</span>' : '<span class="badge badge-muted">Tugagan</span>'}</td>
+          <td><button class="btn btn-danger" style="padding:4px 9px" data-del-promo="${p.id}">O'chirish</button></td>
+        </tr>
+      `;
+    }).join("") || `<tr><td colspan="6" style="color:var(--muted)">Promo-kodlar yo'q</td></tr>`;
+
+    $("admPromosTable").querySelectorAll("[data-feat-promo]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        await api("/api/admin/promos/toggle-featured", {
+          method: "POST",
+          body: JSON.stringify({
+            id: Number(btn.getAttribute("data-feat-promo")),
+            is_featured: Number(btn.getAttribute("data-feat-val")) === 1,
+          }),
+        });
+        showToast("🔥 Aksiya banneri yangilandi!");
+        openAdminDashboard();
+      });
+    });
 
     $("admPromosTable").querySelectorAll("[data-del-promo]").forEach(btn => {
       btn.addEventListener("click", async () => {
@@ -1565,10 +1693,11 @@
   $("btnHeroUpload").addEventListener("click", openUploadModal);
   $("btnUploadSmall").addEventListener("click", openUploadModal);
 
-  $("btnNavUpgrade").addEventListener("click", openPayModal);
-  $("btnHeroBuy").addEventListener("click", openPayModal);
-  $("btnDemoUnlock").addEventListener("click", openPayModal);
-  $("btnUnlockFromCard").addEventListener("click", openPayModal);
+  $("btnNavUpgrade").addEventListener("click", () => openPayModal(featuredPromo ? featuredPromo.code : ""));
+  $("btnHeroBuy").addEventListener("click", () => openPayModal(featuredPromo ? featuredPromo.code : ""));
+  $("btnHeroApplyPromo").addEventListener("click", () => openPayModal(featuredPromo ? featuredPromo.code : ""));
+  $("btnDemoUnlock").addEventListener("click", () => openPayModal(featuredPromo ? featuredPromo.code : ""));
+  $("btnUnlockFromCard").addEventListener("click", () => openPayModal(featuredPromo ? featuredPromo.code : ""));
 
   $("btnNavAdmin").addEventListener("click", openAdminDashboard);
   $("btnAdminClose").addEventListener("click", () => switchMainView("library"));
@@ -1579,6 +1708,7 @@
       await api("/api/auth/logout", { method: "POST" });
       authToken = "";
       currentUser = null;
+      appliedPromo = null;
       localStorage.removeItem(TOKEN_KEY);
       applyBrandingAndAuthUI();
       switchMainView("library");
@@ -1637,6 +1767,11 @@
   });
   $("btnSubmitReceipt").addEventListener("click", submitReceiptToAdmin);
   $("btnRedeemPromo").addEventListener("click", redeemPromo);
+  $("btnModalQuickApplyPromo").addEventListener("click", async () => {
+    if (!featuredPromo) return;
+    $("inpPromoRedeem").value = featuredPromo.code;
+    await redeemPromo();
+  });
 
   // Study controls
   $("btnBackToLib").addEventListener("click", () => {
@@ -1750,17 +1885,19 @@
     const { data } = await api("/api/admin/settings", { method: "POST", body: JSON.stringify(payload) });
     if (data.ok) {
       appSettings = data.settings;
-      applyBrandingAndAuthUI();
+      await refreshConfigState();
       showToast("💾 Sozlamalar saqlandi!");
     }
   });
 
   $("btnCreatePromo").addEventListener("click", async () => {
     const code = $("admPromoCode").value.trim();
-    const max_uses = Number($("admPromoUses").value || 1);
+    const max_uses = Number($("admPromoUses").value || 15);
+    const discount_percent = Number($("admPromoPct").value || 50);
+    const is_featured = $("admPromoFeatured").checked;
     const { data } = await api("/api/admin/promos/create", {
       method: "POST",
-      body: JSON.stringify({ code, max_uses }),
+      body: JSON.stringify({ code, max_uses, discount_percent, is_featured }),
     });
     if (data.ok) {
       $("admPromoCode").value = "";
