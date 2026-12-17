@@ -302,6 +302,14 @@ def ensure_db_ready() -> None:
             for stmt in SCHEMA_TABLES_COMMON:
                 db.execute(stmt.replace("{PK}", pk_type))
 
+            # Migration: AI explanation cache column
+            if db.is_pg:
+                db.execute("ALTER TABLE cards ADD COLUMN IF NOT EXISTS explain_json TEXT NOT NULL DEFAULT ''")
+            else:
+                cols = [r["name"] for r in db.fetchall("PRAGMA table_info(cards)")]
+                if "explain_json" not in cols:
+                    db.execute("ALTER TABLE cards ADD COLUMN explain_json TEXT NOT NULL DEFAULT ''")
+
             for k, v in DEFAULT_SETTINGS.items():
                 db.execute(
                     "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",

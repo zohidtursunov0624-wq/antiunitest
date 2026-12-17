@@ -35,6 +35,7 @@ from payments import (
     submit_payment_receipt,
 )
 from seed_data import seed_initial_public_deck
+from ai_explain import batch_generate, generate_for_card, get_keys
 from telegram_bot import handle_telegram_webhook, notify_admins_new_receipt
 from topic_engine import categorize_cards_into_topics
 
@@ -554,6 +555,33 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
             return
 
+        if path == "/api/cards/explain":
+            if not user:
+                self._send_json(401, {"ok": False, "error": "Tushuntirishni ko'rish uchun tizimga kiring."})
+                return
+            cid = int(body.get("card_id") or 0)
+            db = get_db()
+            try:
+                crow = db.fetchone("SELECT id, deck_id, position FROM cards WHERE id = ?", (cid,))
+            finally:
+                db.close()
+            if not crow:
+                self._send_json(404, {"ok": False, "error": "Savol topilmadi."})
+                return
+            cfg = get_settings(include_secrets=False)
+            demo_limit = max(1, int(cfg.get("free_demo_limit") or 15))
+            has_full = bool(user.get("is_paid") or user.get("is_admin"))
+            if not has_full and int(crow["position"]) > demo_limit:
+                self._send_json(403, {"ok": False, "error": "Bu savol Premium uchun."})
+                return
+            try:
+                result = generate_for_card(cid)
+            except Exception as exc:
+                self._send_json(503, {"ok": False, "error": f"AI hozir band, birozdan keyin urinib ko'ring ({exc})"})
+                return
+            self._send_json(200, {"ok": True, "x": result})
+            return
+
         if path == "/api/payments/receipt":
             if not user:
                 self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
@@ -572,6 +600,15 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/admin/"):
             if not user or not user.get("is_admin"):
                 self._send_json(403, {"ok": False, "error": "Faqat Admin uchun ruxsat etilgan."})
+                return
+
+            if path == "/api/admin/explain/batch":
+                did = int(body.get("deck_id") or 0)
+                if not get_keys():
+                    self._send_json(400, {"ok": False, "error": "GEMINI_API_KEYS sozlanmagan."})
+                    return
+                res = batch_generate(did, per_call=3)
+                self._send_json(200, {"ok": True, **res})
                 return
 
             if path == "/api/admin/receipts/review":
@@ -789,7 +826,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                     }
 
             card_rows = db.fetchall(
-                "SELECT id, topic_id, position, question, correct_json, wrong_json, note FROM cards WHERE deck_id = ? ORDER BY position ASC",
+                "SELECT id, topic_id, position, question, correct_json, wrong_json, note, explain_json FROM cards WHERE deck_id = ? ORDER BY position ASC",
                 (deck_id,),
             )
 
@@ -822,6 +859,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                             "c": json.loads(cr["correct_json"]),
                             "w": json.loads(cr["wrong_json"]),
                             "n": cr["note"],
+                            "x": (json.loads(cr["explain_json"]) if cr.get("explain_json") else None),
                             "locked": False,
                             "srs": srs_by_card.get(cr["id"], {"box": -1, "star": False, "err": 0, "due": 0}),
                         }
@@ -903,6 +941,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                         "pending_receipts": pending_cnt,
                     },
                     "settings": get_settings(include_secrets=True),
+                    "ai_keys": len(get_keys()),
                     "payment_requests": pay_requests,
                     "users": users,
                     "transactions": txs,

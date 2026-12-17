@@ -8,6 +8,7 @@ for _p in (ROOT_DIR, BACKEND_DIR):
         sys.path.insert(0, _p)
 
 # Explicit package imports so @vercel/python static AST bundler traces every module
+import backend.ai_explain  # noqa: F401
 import backend.database  # noqa: F401
 import backend.parser  # noqa: F401
 import backend.payments  # noqa: F401

@@ -1,7 +1,8 @@
 {
   "functions": {
     "api/index.py": {
-      "includeFiles": "sample_baza/**"
+      "includeFiles": "sample_baza/**",
+      "maxDuration": 60
     }
   },
   "rewrites": [

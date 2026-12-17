@@ -680,10 +680,48 @@
     }
 
     $("ankiWrongBox").classList.add("hidden");
+    renderExplainBox("ankiExplainBox", card);
     $("btnAnkiToggleWrong").textContent = `Noto'g'ri variantlarni ko'rish (- ${card.w.length} ta)`;
     $("ankiWrongBox").innerHTML = card.w.map(a => `
       <div class="ans-wrong"><span style="color:var(--rose); font-weight:900">−</span><span>${esc(a)}</span></div>
     `).join("");
+  }
+
+  function explainHTML(x) {
+    const wrongList = (x.wrong || []).map(w => `<li style="margin-bottom:3px">${esc(w)}</li>`).join("");
+    return `
+      <div style="border:1px solid var(--primary); background:var(--primary-soft); border-radius:12px; padding:13px 15px; font-size:13.5px; display:flex; flex-direction:column; gap:9px">
+        <div style="font-size:11.5px; font-weight:800; color:var(--primary)">💡 AI TUSHUNTIRISHI</div>
+        <div><b>Nega shunday:</b> ${esc(x.why)}</div>
+        ${x.mnemonic ? `<div style="padding:9px 11px; border-radius:9px; background:var(--green-soft); border:1px solid rgba(16,185,129,0.4)"><b>🧠 Oson yodlash:</b> ${esc(x.mnemonic)}</div>` : ""}
+        ${wrongList ? `<div style="color:var(--muted); font-size:12.5px"><b>Boshqa variantlar nega mos emas:</b><ul style="margin:5px 0 0 18px">${wrongList}</ul></div>` : ""}
+      </div>`;
+  }
+
+  function renderExplainBox(boxId, card) {
+    const box = $(boxId);
+    if (!box) return;
+    if (!card) { box.innerHTML = ""; return; }
+    if (card.x) { box.innerHTML = explainHTML(card.x); return; }
+    if (!currentUser) {
+      box.innerHTML = `<div style="font-size:12.5px; color:var(--muted)">💡 Tushuntirish va yodlash usulini ko'rish uchun tizimga kiring.</div>`;
+      return;
+    }
+    box.innerHTML = `<button class="btn btn-outline" data-explain-btn>💡 Nega shunday? Oson yodlash</button>`;
+    box.querySelector("[data-explain-btn]").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "⏳ AI tayyorlamoqda...";
+      const { data } = await api("/api/cards/explain", { method: "POST", body: JSON.stringify({ card_id: card.id }) });
+      if (data.ok && data.x) {
+        card.x = data.x;
+        if (currentStudyCard() === card) renderExplainBox(boxId, card);
+      } else {
+        btn.disabled = false;
+        btn.textContent = "💡 Qayta urinib ko'rish";
+        showToast(data.error || "Tushuntirishni olib bo'lmadi");
+      }
+    });
   }
 
   function revealAnkiCard() {
@@ -753,6 +791,7 @@
 
     $("quizQText").textContent = card.q;
     $("quizFeedbackBox").classList.add("hidden");
+    $("quizExplainBox").innerHTML = "";
     $("btnQuizCheck").classList.remove("hidden");
     $("btnQuizNext").classList.add("hidden");
 
@@ -851,6 +890,7 @@
     renderTopicsSidebar();
     updateStudyStatsUI();
     drawPracticeQuizOptions();
+    renderExplainBox("quizExplainBox", card);
 
     $("btnQuizCheck").classList.add("hidden");
     $("btnQuizNext").classList.remove("hidden");
@@ -1362,6 +1402,9 @@
     $("admRevenue").textContent = fmtUzs(data.stats.revenue_uzs);
     $("admTotalDecks").textContent = data.stats.total_decks;
     $("admPendingBadge").textContent = `${pendingReceiptsCount} ta kutilmoqda`;
+    $("admAiKeys").textContent = data.ai_keys || 0;
+    $("admAiDeck").innerHTML = publicDecks.concat(myDecks)
+      .map(d => `<option value="${d.id}">${esc(d.title)} (${d.total_cards} savol)</option>`).join("");
 
     const s = data.settings || {};
     $("admCfgCardNum").value = s.card_number || "9860 1201 1250 9787";
@@ -1717,6 +1760,38 @@
     } else {
       showToast(data.error || "Xatolik");
     }
+  });
+
+  $("btnAiBatch").addEventListener("click", async () => {
+    const did = Number($("admAiDeck").value || 0);
+    if (!did) return;
+    const btn = $("btnAiBatch");
+    const prog = $("admAiProgress");
+    btn.disabled = true;
+    let strikes = 0;
+    while (true) {
+      const { data } = await api("/api/admin/explain/batch", { method: "POST", body: JSON.stringify({ deck_id: did }) });
+      if (!data.ok) {
+        prog.textContent = "❌ " + (data.error || "Xatolik");
+        break;
+      }
+      prog.textContent = `⏳ ${data.total - data.remaining} / ${data.total} tayyor` + (data.failed ? ` (xato: ${data.failed})` : "");
+      if (data.remaining === 0) {
+        prog.textContent = `✅ Hammasi tayyor: ${data.total} / ${data.total}`;
+        break;
+      }
+      if (data.done === 0) {
+        strikes++;
+        if (strikes >= 3) {
+          prog.textContent = `⚠️ To'xtadi (${data.total - data.remaining}/${data.total}). ${data.error || "Key'lar limitga yetdi"}. Birozdan keyin qayta bosing.`;
+          break;
+        }
+        await new Promise(r => setTimeout(r, 4000));
+      } else {
+        strikes = 0;
+      }
+    }
+    btn.disabled = false;
   });
 
   // Keyboard shortcuts
