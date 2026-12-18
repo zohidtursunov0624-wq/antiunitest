@@ -6,7 +6,7 @@ import time
 import urllib.parse
 from typing import Any, Dict, Optional, Tuple
 
-from database import DB_LOCK, get_db, get_featured_promo, get_settings
+from database import DB_LOCK, get_db, get_featured_promo, get_settings, optimize_image_bytes, parse_data_url
 
 PAYME_TIMEOUT_MS = 43_200_000  # 12 hours
 
@@ -79,8 +79,15 @@ def submit_payment_receipt(
 ) -> Tuple[bool, str, Optional[int]]:
     if not receipt_data_url or not receipt_data_url.startswith("data:"):
         return False, "Iltimos, to'lov cheki rasmini (skrinshotini) tanlang.", None
-    if len(receipt_data_url) > 6 * 1024 * 1024:
+    if len(receipt_data_url) > 8 * 1024 * 1024:
         return False, "Chek rasmi hajmi juda katta.", None
+
+    try:
+        raw_img, mime_hint = parse_data_url(receipt_data_url)
+        opt_bytes, opt_mime, _, _ = optimize_image_bytes(raw_img, mime_hint=mime_hint, max_dim=1100, quality=80)
+        receipt_data_url = f"data:{opt_mime};base64," + base64.b64encode(opt_bytes).decode("ascii")
+    except Exception:
+        return False, "Chek rasmini o'qib bo'lmadi. Iltimos, JPG yoki PNG skrinshot tanlang.", None
 
     cfg = get_settings(include_secrets=False)
     base_price_uzs = int(cfg.get("price_uzs") or 24990)
@@ -110,17 +117,10 @@ def submit_payment_receipt(
                 )
                 if not promo:
                     return False, "Kiritilgan promo-kod topilmadi.", None
-                if clean_promo != already_reserved_code and int(promo["used_count"]) >= int(promo["max_uses"]):
+                if int(promo["used_count"]) >= int(promo["max_uses"]):
                     return False, f"Afsuski, '{clean_promo}' promo-kodi uchun ajratilgan {promo['max_uses']} ta joy to'ldi!", None
                 pct = max(1, min(99, int(promo.get("discount_percent") or 50)))
                 final_price_uzs = round(base_price_uzs * (100 - pct) / 100)
-                if clean_promo != already_reserved_code:
-                    db.execute("UPDATE promo_codes SET used_count = used_count + 1 WHERE id = ?", (promo["id"],))
-                    if already_reserved_code:
-                        db.execute(
-                            "UPDATE promo_codes SET used_count = CASE WHEN used_count > 0 THEN used_count - 1 ELSE 0 END WHERE UPPER(code) = ?",
-                            (already_reserved_code,),
-                        )
 
             if pending:
                 req_id = int(pending["id"])
@@ -153,6 +153,7 @@ def review_payment_receipt(request_id: int, action: str, admin_note: str = "") -
                 return False, "So'rov topilmadi."
 
             if action == "approve":
+                was_approved = req["status"] == "approved"
                 db.execute(
                     "UPDATE payment_requests SET status = 'approved', admin_note = ?, reviewed_at = ? WHERE id = ?",
                     (admin_note.strip(), now, request_id),
@@ -161,7 +162,12 @@ def review_payment_receipt(request_id: int, action: str, admin_note: str = "") -
                     "UPDATE users SET is_paid = 1, paid_at = ? WHERE id = ?",
                     (now, req["user_id"]),
                 )
-                if req["status"] != "approved":
+                if not was_approved:
+                    if req.get("promo_code"):
+                        db.execute(
+                            "UPDATE promo_codes SET used_count = CASE WHEN used_count < max_uses THEN used_count + 1 ELSE used_count END WHERE UPPER(code) = ?",
+                            (str(req["promo_code"]).upper(),),
+                        )
                     db.execute(
                         """
                         INSERT INTO transactions (provider, external_id, user_id, amount_tiyin, state, create_time, perform_time, raw_json)
@@ -182,11 +188,6 @@ def review_payment_receipt(request_id: int, action: str, admin_note: str = "") -
                 db.commit()
                 return True, "To'lov tasdiqlandi va talabaga Premium yoqildi!"
 
-            if req["status"] == "pending" and req.get("promo_code"):
-                db.execute(
-                    "UPDATE promo_codes SET used_count = CASE WHEN used_count > 0 THEN used_count - 1 ELSE 0 END WHERE UPPER(code) = ?",
-                    (str(req["promo_code"]).upper(),),
-                )
             db.execute(
                 "UPDATE payment_requests SET status = 'rejected', admin_note = ?, reviewed_at = ? WHERE id = ?",
                 (admin_note.strip() or "Chek tasdiqlanmadi", now, request_id),
@@ -217,8 +218,11 @@ def handle_click_webhook(params: Dict[str, Any], expected_action: int) -> Dict[s
     else:
         raw_sig = f"{click_trans_id}{service_id}{secret_key}{merchant_trans_id}{merchant_prepare_id}{amount_str}{action_str}{sign_time}"
 
+    if not secret_key:
+        return {"error": -1, "error_note": "CLICK SECRET KEY NOT CONFIGURED!"}
+
     calc_sig = hashlib.md5(raw_sig.encode("utf-8")).hexdigest().lower()
-    if secret_key and not secrets.compare_digest(calc_sig, sign_string):
+    if not secrets.compare_digest(calc_sig, sign_string):
         return {"error": -1, "error_note": "SIGN CHECK FAILED!"}
 
     if str(expected_action) != action_str:
@@ -324,16 +328,17 @@ def handle_payme_rpc(auth_header: str, body: Dict[str, Any]) -> Dict[str, Any]:
     cfg = get_settings(include_secrets=True)
     secret_key = cfg.get("payme_secret_key", "")
 
-    if secret_key:
-        if not auth_header.startswith("Basic "):
-            return _payme_err(req_id, -32504, "Ruxsat yo'q", "Недостаточно привилегий", "Insufficient privilege")
-        try:
-            decoded = base64.b64decode(auth_header[6:].strip()).decode("utf-8")
-            _, provided_key = decoded.split(":", 1)
-        except Exception:
-            return _payme_err(req_id, -32504, "Ruxsat yo'q", "Недостаточно привилегий", "Insufficient privilege")
-        if not secrets.compare_digest(provided_key, secret_key):
-            return _payme_err(req_id, -32504, "Ruxsat yo'q", "Недостаточно привилегий", "Insufficient privilege")
+    if not secret_key:
+        return _payme_err(req_id, -32504, "Payme sozlanmagan", "Payme не настроен", "Payme secret key not configured")
+    if not auth_header.startswith("Basic "):
+        return _payme_err(req_id, -32504, "Ruxsat yo'q", "Недостаточно привилегий", "Insufficient privilege")
+    try:
+        decoded = base64.b64decode(auth_header[6:].strip()).decode("utf-8")
+        _, provided_key = decoded.split(":", 1)
+    except Exception:
+        return _payme_err(req_id, -32504, "Ruxsat yo'q", "Недостаточно привилегий", "Insufficient privilege")
+    if not secrets.compare_digest(provided_key, secret_key):
+        return _payme_err(req_id, -32504, "Ruxsat yo'q", "Недостаточно привилегий", "Insufficient privilege")
 
     method = body.get("method", "")
     params = body.get("params") or {}

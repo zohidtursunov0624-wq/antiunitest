@@ -11,6 +11,14 @@
       "destination": "/api/index?__path=$1"
     },
     {
+      "source": "/manifest.webmanifest",
+      "destination": "/public/manifest.webmanifest"
+    },
+    {
+      "source": "/icon.svg",
+      "destination": "/public/icon.svg"
+    },
+    {
       "source": "/styles.css",
       "destination": "/public/styles.css"
     },

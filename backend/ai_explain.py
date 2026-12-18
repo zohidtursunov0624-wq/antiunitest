@@ -8,11 +8,45 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
-from database import DB_LOCK, get_db
+from database import DB_LOCK, MEDIA_URL_RE, get_db, get_media_file
 
 MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 _rr_lock = threading.Lock()
 _rr_index = 0
+
+EXPLAIN_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "why": {"type": "STRING"},
+        "mnemonic": {"type": "STRING"},
+        "visual_tip": {"type": "STRING"},
+        "wrong": {"type": "ARRAY", "items": {"type": "STRING"}},
+    },
+    "required": ["why", "mnemonic", "visual_tip", "wrong"],
+}
+
+VISION_CARDS_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "cards": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "q": {"type": "STRING"},
+                    "c": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "w": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "why": {"type": "STRING"},
+                    "mnemonic": {"type": "STRING"},
+                    "visual_tip": {"type": "STRING"},
+                    "attach_image": {"type": "BOOLEAN"},
+                },
+                "required": ["q", "c", "w", "why", "mnemonic", "visual_tip", "attach_image"],
+            },
+        }
+    },
+    "required": ["cards"],
+}
 
 
 def get_keys() -> List[str]:
@@ -27,26 +61,35 @@ def _next_start(n: int) -> int:
         return _rr_index
 
 
-def call_gemini(prompt: str, timeout: int = 40) -> str:
-    """Calls Gemini rotating across all API keys; on 429/5xx/auth errors switches to the next key."""
+def call_gemini(
+    prompt: str,
+    timeout: int = 42,
+    image_part: Optional[Dict[str, str]] = None,
+    response_schema: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Calls Gemini (text or multimodal Vision) rotating across all API keys."""
     keys = get_keys()
     if not keys:
         raise RuntimeError("GEMINI_API_KEYS sozlanmagan")
 
+    parts: List[Dict[str, Any]] = []
+    if image_part and image_part.get("data_b64"):
+        parts.append(
+            {
+                "inlineData": {
+                    "mimeType": image_part.get("mime_type") or "image/jpeg",
+                    "data": image_part["data_b64"],
+                }
+            }
+        )
+    parts.append({"text": prompt})
+
     payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
+        "contents": [{"parts": parts}],
         "generationConfig": {
-            "temperature": 0.35,
+            "temperature": 0.3,
             "responseMimeType": "application/json",
-            "responseSchema": {
-                "type": "OBJECT",
-                "properties": {
-                    "why": {"type": "STRING"},
-                    "mnemonic": {"type": "STRING"},
-                    "wrong": {"type": "ARRAY", "items": {"type": "STRING"}},
-                },
-                "required": ["why", "mnemonic", "wrong"],
-            },
+            "responseSchema": response_schema or EXPLAIN_SCHEMA,
             "thinkingConfig": {"thinkingBudget": 0},
         },
     }
@@ -55,7 +98,8 @@ def call_gemini(prompt: str, timeout: int = 40) -> str:
 
     start = _next_start(len(keys))
     last_err = "noma'lum xato"
-    for attempt in range(len(keys) * 3):
+    max_attempts = min(8, max(2, len(keys) * 2))
+    for attempt in range(max_attempts):
         key = keys[(start + attempt) % len(keys)]
         req = urllib.request.Request(
             url,
@@ -70,28 +114,41 @@ def call_gemini(prompt: str, timeout: int = 40) -> str:
         except urllib.error.HTTPError as he:
             last_err = f"HTTP {he.code}"
             if he.code in (429, 500, 502, 503, 504, 401, 403):
-                time.sleep(1.0 if attempt < len(keys) else 2.2)
+                time.sleep(0.8 if attempt < len(keys) else 1.6)
                 continue
             raise RuntimeError(last_err)
         except Exception as exc:
             last_err = str(exc)
-            time.sleep(0.5)
+            time.sleep(0.4)
     raise RuntimeError(f"Barcha key'lar band yoki xato: {last_err}")
 
 
-def _build_prompt(q: str, correct: List[str], wrong: List[str]) -> str:
+def _clean_img_tokens(text: str) -> str:
+    return re.sub(r"\[img:/api/media/\d+\]", "[Rasm]", str(text or "")).strip()
+
+
+def _build_prompt(q: str, correct: List[str], wrong: List[str], has_image: bool = False) -> str:
+    visual_rule = (
+        "Savolga RASM biriktirilgan! Rasmni diqqat bilan tahlil qilib, `visual_tip` maydonida talaba imtihonda "
+        "shu rasmni ko'rgan zahoti 2 soniyada tanib olishi uchun AYNAN qaysi vizual belgiga (shakli, rangi, "
+        "joylashuvi, chizig'i yoki xarakterli nuqtasiga) qarashi kerakligini aniq yoz.\n"
+        if has_image
+        else "`visual_tip` maydonini bo'sh satr (\"\") qoldir.\n"
+    )
     return (
-        "Sen tibbiyot universiteti o'qituvchisan. Talaba test savolini OSON YODLASHI uchun "
-        "qisqa va aniq o'zbek tilida tushuntirish yoz.\n"
-        "MUHIM: Quyidagi to'g'ri javoblar ro'yxati tayyor va to'g'ri deb hisoblanadi. "
-        "Ularni o'zgartirma va shubha qilma. Vazifang faqat nega aynan shular to'g'ri ekanini tushuntirish.\n\n"
-        f"Savol: {q}\n"
-        f"To'g'ri javob(lar): {' | '.join(correct)}\n"
-        f"Noto'g'ri variantlar: {' | '.join(wrong)}\n\n"
-        "Faqat shu JSON formatida javob ber:\n"
-        '{"why": "nega to\'g\'ri (1-2 gap)", '
-        '"mnemonic": "eslab qolish usuli: qisqa o\'xshatish, qisqartma yoki assotsiatsiya (1-2 gap)", '
-        '"wrong": ["noto\'g\'ri variant — nega mos emas (bitta qisqa gap)", "..."]}'
+        "Sen tajribali universitet (OTM va tibbiyot) ustozisan. Talaba test savolini OSON VA TEZ YODLASHI uchun "
+        "qisqa, aniq va esda qolarli o'zbek tilida tushuntirish yoz.\n"
+        "MUHIM: Quyidagi to'g'ri javoblar ro'yxati tayyor va tasdiqlangan deb hisoblanadi. "
+        "Ularni o'zgartirma. Vazifang — nega aynan shular to'g'ri ekanini va qanday oson eslab qolishni tushuntirish.\n"
+        f"{visual_rule}\n"
+        f"Savol: {_clean_img_tokens(q)}\n"
+        f"To'g'ri javob(lar): {' | '.join(_clean_img_tokens(x) for x in correct)}\n"
+        f"Noto'g'ri variantlar: {' | '.join(_clean_img_tokens(x) for x in wrong)}\n\n"
+        "Faqat JSON formatida javob ber:\n"
+        '{"why": "nega to\'g\'ri (1-2 qisqa gap)", '
+        '"mnemonic": "eslab qolish usuli: assotsiatsiya, so\'z o\'yini yoki qisqartma (1-2 gap)", '
+        '"visual_tip": "rasmli savol bo\'lsa: rasmdagi asosiy ko\'zga tashlanadigan belgi (aks holda bo\'sh)", '
+        '"wrong": ["noto\'g\'ri variant — nega xato (1 qisqa gap)"]}'
     )
 
 
@@ -101,20 +158,35 @@ def _parse(text: str) -> Dict[str, Any]:
     obj = json.loads(t)
     why = str(obj.get("why") or "").strip()
     mnemonic = str(obj.get("mnemonic") or "").strip()
+    visual_tip = str(obj.get("visual_tip") or "").strip()
     wrong = obj.get("wrong") or []
     if not isinstance(wrong, list):
         wrong = [str(wrong)]
     wrong = [str(x).strip() for x in wrong if str(x).strip()][:8]
     if not why:
         raise ValueError("bo'sh tushuntirish")
-    return {"why": why, "mnemonic": mnemonic, "wrong": wrong}
+    out: Dict[str, Any] = {"why": why, "mnemonic": mnemonic, "wrong": wrong}
+    if visual_tip:
+        out["visual_tip"] = visual_tip
+    return out
+
+
+def _resolve_card_image_part(row: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    candidates = [str(row.get("image_url") or ""), str(row.get("question") or ""), str(row.get("correct_json") or "")]
+    for cand in candidates:
+        m = MEDIA_URL_RE.search(cand)
+        if m:
+            media = get_media_file(int(m.group(1)))
+            if media and media.get("data_b64"):
+                return {"mime_type": media.get("mime_type") or "image/jpeg", "data_b64": media["data_b64"]}
+    return None
 
 
 def generate_for_card(card_id: int, force: bool = False) -> Optional[Dict[str, Any]]:
     db = get_db()
     try:
         row = db.fetchone(
-            "SELECT id, question, correct_json, wrong_json, explain_json FROM cards WHERE id = ?",
+            "SELECT id, question, correct_json, wrong_json, image_url, explain_json FROM cards WHERE id = ?",
             (card_id,),
         )
     finally:
@@ -129,7 +201,11 @@ def generate_for_card(card_id: int, force: bool = False) -> Optional[Dict[str, A
 
     correct = json.loads(row["correct_json"])
     wrong = json.loads(row["wrong_json"])
-    text = call_gemini(_build_prompt(row["question"], correct, wrong))
+    img_part = _resolve_card_image_part(row)
+    text = call_gemini(
+        _build_prompt(row["question"], correct, wrong, has_image=bool(img_part)),
+        image_part=img_part,
+    )
     result = _parse(text)
 
     with DB_LOCK:
@@ -143,6 +219,94 @@ def generate_for_card(card_id: int, force: bool = False) -> Optional[Dict[str, A
         finally:
             db.close()
     return result
+
+
+def extract_cards_from_image(
+    data_b64: str,
+    mime_type: str,
+    media_url: str,
+    user_hint: str = "",
+    mode: str = "auto",
+) -> List[Dict[str, Any]]:
+    """
+    Gemini Vision Image-to-Test engine:
+    - 'visual': treats the uploaded image itself as the visual test object (anatomy, ECG, X-ray, slide, chart, map)
+      and creates a high-yield visual MCQ card with `img = media_url` + visual recognition tip & mnemonic.
+    - 'ocr': extracts all visible test questions/options from a test screenshot or page photo.
+    - 'auto': automatically detects whether the photo is a test screenshot (1..N questions) or a study diagram/image!
+    """
+    hint_line = f"\nFoydalanuvchi izohi / mavzu: {user_hint.strip()}\n" if user_hint.strip() else ""
+    if mode == "visual":
+        mode_instr = (
+            "Ushbu rasmning O'ZI imtihon obyekti (anatomiya, gistologiya, EKG, rentgen, dermatologiya, sxema, jadval yoki belgi). "
+            "Shu rasm bo'yicha 1 ta (agar rasmda bir nechta alohida muhim qism so'ralgan bo'lsa 1-3 ta) imtihon darajasidagi "
+            "rasmli test savolini tuz (`attach_image`: true bo'lsin). Agar foydalanuvchi izohida to'g'ri javob yozilgan bo'lsa, aynan o'shani to'g'ri javob (`c`) qilib ol va 3 ta ishonchli chalg'ituvchi (`w`) variant qo'sh."
+        )
+    elif mode == "ocr":
+        mode_instr = (
+            "Ushbu rasmda test savollari skrinshoti yoki kitob/ekran sahifasi bor. Rasmdagi BARCHA test savollarini va variantlarini "
+            "xatosiz o'qib ajrat. Agar rasmda to'g'ri javob belgilangan bo'lsa (+, qalin, rangli, belgi), aynan o'shani `c` ga yoz; "
+            "agar belgilanmagan bo'lsa, ilmiy jihatdan eng aniq to'g'ri javobni `c` ga va qolgan variantlarni `w` ga ajrat. "
+            "Agar savolda rasm/sxema/grafikka havola bo'lsa `attach_image`: true qil, oddiy matnli skrinshot bo'lsa `attach_image`: false qil."
+        )
+    else:
+        mode_instr = (
+            "Rasmni tahlil qil:\n"
+            "1) Agar bu tayyor test savollari skrinshoti / varog'i bo'lsa — barcha savol va variantlarni ajrat (belgilangan to'g'ri javobni `c` ga ol, belgilanmagan bo'lsa o'zing aniq top). Savol rasmning o'ziga bog'liq bo'lsagina `attach_image`: true qil.\n"
+            "2) Agar bu o'quv rasmi / sxema / tibbiy tasvir / slayd / belgi bo'lsa — rasmni eslab qolish uchun ajoyib test savoli (`c` to'g'ri javob + 3 ta `w` chalg'ituvchi variant) tuz va `attach_image`: true qil."
+        )
+
+    prompt = (
+        "Sen OTM va tibbiyot talabalari uchun rasmli testlarni tahlil qiluvchi va oson yodlatuvchi AI ustozsan.\n"
+        f"{mode_instr}\n"
+        f"{hint_line}\n"
+        "Har bir savol uchun o'zbek tilida:\n"
+        "- `q`: aniq savol matni\n"
+        "- `c`: to'g'ri javob(lar) ro'yxati (kamida 1 ta)\n"
+        "- `w`: noto'g'ri variantlar ro'yxati (kamida 3 ta)\n"
+        "- `why`: nega to'g'ri (1-2 gap)\n"
+        "- `mnemonic`: tez yodda saqlash assotsiatsiyasi (1 gap)\n"
+        "- `visual_tip`: rasmga qarab 2 soniyada tanib olish siri (rasmdagi ko'rinish/belgi)\n"
+        "- `attach_image`: savol ishlashda shu rasm ko'rinib turishi shartmi (true/false)"
+    )
+
+    raw = call_gemini(
+        prompt,
+        timeout=50,
+        image_part={"mime_type": mime_type or "image/jpeg", "data_b64": data_b64},
+        response_schema=VISION_CARDS_SCHEMA,
+    )
+    t = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.MULTILINE).strip()
+    parsed = json.loads(t)
+    items = parsed.get("cards") or []
+    out_cards: List[Dict[str, Any]] = []
+
+    for it in items:
+        q = str(it.get("q") or "").strip()
+        c_list = [str(x).strip() for x in (it.get("c") or []) if str(x).strip()]
+        w_list = [str(x).strip() for x in (it.get("w") or []) if str(x).strip()]
+        if not q or not c_list or not w_list:
+            continue
+        attach = bool(it.get("attach_image")) or (mode == "visual")
+        explain_obj: Dict[str, Any] = {
+            "why": str(it.get("why") or "").strip(),
+            "mnemonic": str(it.get("mnemonic") or "").strip(),
+            "wrong": [],
+        }
+        vtip = str(it.get("visual_tip") or "").strip()
+        if vtip:
+            explain_obj["visual_tip"] = vtip
+
+        card_dict: Dict[str, Any] = {
+            "q": q,
+            "c": c_list,
+            "w": w_list,
+            "img": media_url if attach else "",
+            "x": explain_obj if explain_obj["why"] else None,
+        }
+        out_cards.append(card_dict)
+
+    return out_cards
 
 
 def batch_generate(deck_id: int, per_call: int = 3) -> Dict[str, Any]:

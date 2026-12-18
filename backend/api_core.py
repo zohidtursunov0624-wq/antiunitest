@@ -3,29 +3,36 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import sys
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from ai_explain import batch_generate, extract_cards_from_image, generate_for_card, get_keys
 from database import (
     DB_LOCK,
+    MEDIA_URL_RE,
     create_session,
     ensure_db_ready,
     get_db,
     get_featured_promo,
     get_leaderboard,
+    get_media_file,
     get_settings,
     get_user_by_token,
     hash_password,
+    recalculate_deck_counts,
     save_deck_with_topics,
+    save_media_bytes,
+    save_media_data_url,
     update_settings,
     verify_password,
 )
-from parser import parse_baza
+from parser import IMG_TOKEN_RE, parse_baza
 from payments import (
     build_checkout_urls,
     complete_sandbox_payment,
@@ -36,8 +43,11 @@ from payments import (
     submit_payment_receipt,
 )
 from seed_data import seed_initial_public_deck
-from ai_explain import batch_generate, generate_for_card, get_keys
-from telegram_bot import handle_telegram_webhook, notify_admins_new_receipt
+from telegram_bot import (
+    handle_telegram_webhook,
+    notify_admins_new_receipt,
+    verify_telegram_webapp_init_data,
+)
 from topic_engine import categorize_cards_into_topics
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -48,12 +58,33 @@ def _clean_phone(raw: str) -> str:
     s = raw.strip()
     if s.lower() == "admin":
         return "admin"
+    if s.startswith("tg_") or s.startswith("@"):
+        return s.lower()
     digits = re.sub(r"[^\d+]", "", s)
     return digits or s
 
 
+def _sanitize_occlusions(raw: Any) -> List[Dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw[:24], start=1):
+        if not isinstance(item, dict):
+            continue
+        try:
+            x = max(0.0, min(0.98, round(float(item.get("x", 0)), 4)))
+            y = max(0.0, min(0.98, round(float(item.get("y", 0)), 4)))
+            w = max(0.02, min(1.0 - x, round(float(item.get("w", 0.15)), 4)))
+            h = max(0.02, min(1.0 - y, round(float(item.get("h", 0.1)), 4)))
+            label = str(item.get("label") or str(idx)).strip()[:24]
+            out.append({"id": str(item.get("id") or f"m{idx}"), "x": x, "y": y, "w": w, "h": h, "label": label})
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 class PlatformRequestHandler(BaseHTTPRequestHandler):
-    server_version = "AntiUniTest/1.0"
+    server_version = "AntiUniTest/2.0"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         sys.stdout.write(f"[{self.log_date_time_string()}] {fmt % args}\n")
@@ -99,8 +130,8 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return b""
-        if length > 25 * 1024 * 1024:
-            raise ValueError("Fayl hajmi juda katta (maksimum 25 MB).")
+        if length > 12 * 1024 * 1024:
+            raise ValueError("Fayl hajmi juda katta (maksimum 12 MB).")
         return self.rfile.read(length)
 
     def _read_json_or_form(self) -> Dict[str, Any]:
@@ -164,6 +195,8 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._boot()
             path, _ = self._normalized_path_and_query()
             self._route_api_patch(path)
+        except ValueError as ve:
+            self._send_json(400, {"ok": False, "error": str(ve)})
         except Exception as exc:
             self._send_json(500, {"ok": False, "error": str(exc)})
 
@@ -190,8 +223,11 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
 
         ctype, _ = mimetypes.guess_type(target)
         if not ctype:
-            ctype = "application/octet-stream"
-        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            if target.endswith(".webmanifest"):
+                ctype = "application/manifest+json"
+            else:
+                ctype = "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "application/manifest+json"):
             ctype += "; charset=utf-8"
 
         with open(target, "rb") as f:
@@ -208,6 +244,12 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
     # GET routes
     # ------------------------------------------------------------------
     def _route_api_get(self, path: str, query: Dict[str, Any]) -> None:
+        # Fast immutable media endpoint (no session lookup needed for public/cached card images)
+        m_media = re.match(r"^/api/media/(\d+)$", path)
+        if m_media:
+            self._handle_serve_media(int(m_media.group(1)))
+            return
+
         user = self._current_user()
 
         if path == "/api/config":
@@ -228,6 +270,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                     "user": user,
                     "pending_receipts_count": pending_cnt,
                     "featured_promo": get_featured_promo(base_price),
+                    "ai_vision_enabled": bool(get_keys()),
                 },
             )
             return
@@ -301,10 +344,10 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 return
             price = int(cfg.get("price_uzs") or 24990)
             html = f"""<!DOCTYPE html>
-<html lang="uz"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="uz"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>{provider} — Test To'lov Oynasi</title>
 <style>
-  body {{ font-family: system-ui, sans-serif; background: #0b1120; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 16px; }}
+  body {{ font-family: -apple-system, system-ui, sans-serif; background: #0b1120; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100dvh; margin: 0; padding: 16px; }}
   .box {{ background: #17223b; border: 1px solid #283655; border-radius: 18px; max-width: 420px; width: 100%; padding: 28px; text-align: center; box-shadow: 0 15px 40px rgba(0,0,0,0.4); }}
   .tag {{ display: inline-block; background: #3b82f6; color: #fff; font-weight: 700; font-size: 12px; padding: 4px 12px; border-radius: 99px; margin-bottom: 12px; }}
   .price {{ font-size: 30px; font-weight: 900; color: #10b981; margin: 14px 0; }}
@@ -335,7 +378,49 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._handle_admin_overview()
             return
 
+        m_rec = re.match(r"^/api/admin/receipts/(\d+)$", path)
+        if m_rec:
+            if not user or not user.get("is_admin"):
+                self._send_json(403, {"ok": False, "error": "Faqat Admin uchun ruxsat etilgan."})
+                return
+            rid = int(m_rec.group(1))
+            db = get_db()
+            try:
+                row = db.fetchone("SELECT id, receipt_data_url FROM payment_requests WHERE id = ?", (rid,))
+            finally:
+                db.close()
+            if not row:
+                self._send_json(404, {"ok": False, "error": "Chek topilmadi."})
+                return
+            self._send_json(200, {"ok": True, "id": row["id"], "receipt_data_url": row["receipt_data_url"]})
+            return
+
         self._send_json(404, {"ok": False, "error": "API manzili topilmadi."})
+
+    def _handle_serve_media(self, media_id: int) -> None:
+        item = get_media_file(media_id)
+        if not item or not item.get("data_b64"):
+            self._send_json(404, {"ok": False, "error": "Rasm topilmadi."})
+            return
+
+        etag = f'"m-{item["id"]}-{item.get("created_at") or 0}"'
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+            self.end_headers()
+            return
+
+        raw = base64.b64decode(item["data_b64"])
+        mime = item.get("mime_type") or "image/jpeg"
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(raw)
 
     # ------------------------------------------------------------------
     # POST routes
@@ -352,6 +437,12 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/telegram/webhook":
+            expected_secret = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip()
+            if expected_secret:
+                got_secret = (self.headers.get("X-Telegram-Bot-Api-Secret-Token") or "").strip()
+                if not secrets.compare_digest(got_secret, expected_secret):
+                    self._send_json(403, {"ok": False})
+                    return
             upd = self._read_json_or_form()
             res = handle_telegram_webhook(upd, site_url=self._base_url())
             self._send_json(200, res)
@@ -375,6 +466,46 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
 
         body = self._read_json_or_form()
         user = self._current_user()
+
+        if path == "/api/auth/telegram":
+            init_data = str(body.get("init_data") or "")
+            tg_user = verify_telegram_webapp_init_data(init_data)
+            if not tg_user:
+                self._send_json(401, {"ok": False, "error": "Telegram ma'lumotlari tasdiqlanmadi."})
+                return
+            tg_id_str = str(tg_user["id"])
+            fname = str(tg_user.get("first_name") or "").strip()
+            lname = str(tg_user.get("last_name") or "").strip()
+            full_name = f"{fname} {lname}".strip() or f"Talaba {tg_id_str[-4:]}"
+            uname = str(tg_user.get("username") or "").strip()
+            phone_key = f"@{uname.lower()}" if uname else f"tg_{tg_id_str}"
+            now = int(time.time())
+
+            with DB_LOCK:
+                db = get_db()
+                try:
+                    existing = db.fetchone(
+                        "SELECT id FROM users WHERE tg_id = ? OR phone = ? LIMIT 1",
+                        (tg_id_str, phone_key),
+                    )
+                    if existing:
+                        uid = int(existing["id"])
+                        db.execute("UPDATE users SET tg_id = ? WHERE id = ?", (tg_id_str, uid))
+                    else:
+                        uid = db.insert_id(
+                            """
+                            INSERT INTO users (phone, full_name, password_hash, is_paid, is_admin, tg_id, created_at)
+                            VALUES (?, ?, ?, 0, 0, ?, ?)
+                            """,
+                            (phone_key, full_name, hash_password(secrets.token_urlsafe(16)), tg_id_str, now),
+                        )
+                    db.commit()
+                finally:
+                    db.close()
+
+            token = create_session(uid)
+            self._send_json(200, {"ok": True, "token": token, "user": get_user_by_token(token)})
+            return
 
         if path == "/api/auth/register":
             phone = _clean_phone(str(body.get("phone") or ""))
@@ -443,6 +574,76 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True})
             return
 
+        if path == "/api/media/upload":
+            if not user:
+                self._send_json(401, {"ok": False, "error": "Rasm yuklash uchun tizimga kiring."})
+                return
+            data_url = str(body.get("data_url") or "")
+            deck_id_raw = body.get("deck_id")
+            deck_id = int(deck_id_raw) if str(deck_id_raw or "").isdigit() and int(deck_id_raw) > 0 else None
+            if deck_id:
+                db = get_db()
+                try:
+                    drow = db.fetchone("SELECT owner_id FROM decks WHERE id = ?", (deck_id,))
+                    if not drow or (drow["owner_id"] != user["id"] and not user.get("is_admin")):
+                        deck_id = None
+                finally:
+                    db.close()
+            media = save_media_data_url(data_url, owner_id=user["id"], deck_id=deck_id, max_dim=1280)
+            self._send_json(200, {"ok": True, "media": media})
+            return
+
+        if path == "/api/baza/vision-parse":
+            if not user:
+                self._send_json(401, {"ok": False, "error": "Rasmdan test chiqarish uchun tizimga kiring."})
+                return
+            data_url = str(body.get("data_url") or "")
+            mode = str(body.get("mode") or "auto")
+            hint = str(body.get("hint") or "")
+            media = save_media_data_url(data_url, owner_id=user["id"], deck_id=None, max_dim=1280)
+            if not get_keys():
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "ai_used": False,
+                        "media": media,
+                        "cards": [
+                            {
+                                "q": hint.strip() or "Rasmda nima tasvirlangan?",
+                                "c": ["To'g'ri javobni kiriting"],
+                                "w": ["Variant 2", "Variant 3", "Variant 4"],
+                                "img": media["url"],
+                            }
+                        ],
+                    },
+                )
+                return
+            stored = get_media_file(media["id"])
+            try:
+                cards = extract_cards_from_image(
+                    data_b64=stored["data_b64"],
+                    mime_type=stored["mime_type"],
+                    media_url=media["url"],
+                    user_hint=hint,
+                    mode=mode,
+                )
+            except Exception as exc:
+                self._send_json(503, {"ok": False, "media": media, "error": f"AI tahlilda xatolik: {exc}"})
+                return
+            if not cards:
+                self._send_json(
+                    400,
+                    {
+                        "ok": False,
+                        "media": media,
+                        "error": "Rasmdan savol ajratib bo'lmadi. Yozuvlar aniqroq rasm yuklang yoki 'Qo'lda rasmli kartochka' rejimidan foydalaning.",
+                    },
+                )
+                return
+            self._send_json(200, {"ok": True, "ai_used": True, "media": media, "cards": cards})
+            return
+
         if path == "/api/baza/preview":
             if not user:
                 self._send_json(401, {"ok": False, "error": "Baza yuklash uchun avval tizimga kiring (3 soniya oladi)."})
@@ -456,15 +657,20 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
 
             file_bytes = None
             if b64:
-                if "," in b64 and str(b64).startswith("data:"):
+                if "," in str(b64) and str(b64).startswith("data:"):
                     b64 = str(b64).split(",", 1)[1]
                 file_bytes = base64.b64decode(b64)
+
+            def _docx_img_saver(raw_img: bytes, mime_type: str) -> str:
+                saved = save_media_bytes(raw_img, mime_type=mime_type, owner_id=user["id"], deck_id=None, max_dim=1200)
+                return saved["url"]
 
             parsed = parse_baza(
                 filename=filename,
                 file_bytes=file_bytes,
                 raw_text=raw_text,
                 assume_first_if_unmarked=assume_first,
+                image_saver=_docx_img_saver,
             )
             if not parsed.get("ok"):
                 self._send_json(400, parsed)
@@ -509,6 +715,14 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "deck": saved})
             return
 
+        m_add_cards = re.match(r"^/api/decks/(\d+)/cards$", path)
+        if m_add_cards:
+            if not user:
+                self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
+                return
+            self._handle_add_cards_to_deck(int(m_add_cards.group(1)), user, body)
+            return
+
         if path == "/api/srs/update":
             if not user:
                 self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
@@ -542,6 +756,54 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True})
             return
 
+        if path == "/api/srs/sync":
+            if not user:
+                self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
+                return
+            items = body.get("items") or []
+            if not isinstance(items, list):
+                items = []
+            now = int(time.time())
+            rows = []
+            for it in items[:500]:
+                if not isinstance(it, dict):
+                    continue
+                cid = int(it.get("card_id") or 0)
+                did = int(it.get("deck_id") or 0)
+                if cid <= 0 or did <= 0:
+                    continue
+                rows.append(
+                    (
+                        user["id"],
+                        cid,
+                        did,
+                        int(it.get("box") if it.get("box") is not None else -1),
+                        1 if it.get("starred") else 0,
+                        int(it.get("errors") or 0),
+                        int(it.get("due_step") or 0),
+                        now,
+                    )
+                )
+            if rows:
+                with DB_LOCK:
+                    db = get_db()
+                    try:
+                        db.executemany(
+                            """
+                            INSERT INTO srs_progress (user_id, card_id, deck_id, box, starred, errors, due_step, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(user_id, card_id) DO NOTHING
+                            """,
+                            rows,
+                        )
+                        db.commit()
+                    except Exception:
+                        pass
+                    finally:
+                        db.close()
+            self._send_json(200, {"ok": True, "synced": len(rows)})
+            return
+
         if path == "/api/srs/reset":
             if not user:
                 self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
@@ -571,22 +833,28 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(401, {"ok": False, "error": "Tushuntirishni ko'rish uchun tizimga kiring."})
                 return
             cid = int(body.get("card_id") or 0)
+            force = bool(body.get("force")) and bool(user.get("is_admin"))
             db = get_db()
             try:
-                crow = db.fetchone("SELECT id, deck_id, position FROM cards WHERE id = ?", (cid,))
+                crow = db.fetchone(
+                    "SELECT c.id, c.deck_id, c.position, d.owner_id FROM cards c JOIN decks d ON d.id = c.deck_id WHERE c.id = ?",
+                    (cid,),
+                )
             finally:
                 db.close()
             if not crow:
                 self._send_json(404, {"ok": False, "error": "Savol topilmadi."})
                 return
+            if bool(body.get("force")) and int(crow["owner_id"]) == int(user["id"]):
+                force = True
             cfg = get_settings(include_secrets=False)
             demo_limit = max(1, int(cfg.get("free_demo_limit") or 15))
-            has_full = bool(user.get("is_paid") or user.get("is_admin"))
+            has_full = bool(user.get("is_paid") or user.get("is_admin") or int(crow["owner_id"]) == int(user["id"]))
             if not has_full and int(crow["position"]) > demo_limit:
                 self._send_json(403, {"ok": False, "error": "Bu savol Premium uchun."})
                 return
             try:
-                result = generate_for_card(cid)
+                result = generate_for_card(cid, force=force)
             except Exception as exc:
                 self._send_json(503, {"ok": False, "error": f"AI hozir band, birozdan keyin urinib ko'ring ({exc})"})
                 return
@@ -632,6 +900,18 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/admin/settings":
+                new_admin_pass = str(body.get("new_admin_password") or "").strip()
+                if new_admin_pass:
+                    if len(new_admin_pass) < 6:
+                        self._send_json(400, {"ok": False, "error": "Yangi Admin paroli kamida 6 ta belgidan iborat bo'lsin."})
+                        return
+                    with DB_LOCK:
+                        db = get_db()
+                        try:
+                            db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(new_admin_pass), user["id"]))
+                            db.commit()
+                        finally:
+                            db.close()
                 update_settings(body)
                 self._send_json(200, {"ok": True, "settings": get_settings(include_secrets=True)})
                 return
@@ -709,7 +989,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"ok": False, "error": "API manzili topilmadi."})
 
     # ------------------------------------------------------------------
-    # PATCH & DELETE
+    # PATCH & DELETE (Topics + Cards + Decks)
     # ------------------------------------------------------------------
     def _route_api_patch(self, path: str) -> None:
         user = self._current_user()
@@ -745,6 +1025,11 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True})
             return
 
+        m_card = re.match(r"^/api/cards/(\d+)$", path)
+        if m_card:
+            self._handle_patch_card(int(m_card.group(1)), user, body)
+            return
+
         self._send_json(404, {"ok": False, "error": "Manzil topilmadi."})
 
     def _route_api_delete(self, path: str) -> None:
@@ -773,7 +1058,236 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True})
             return
 
+        m_card = re.match(r"^/api/cards/(\d+)$", path)
+        if m_card:
+            cid = int(m_card.group(1))
+            with DB_LOCK:
+                db = get_db()
+                try:
+                    row = db.fetchone(
+                        "SELECT c.id, c.deck_id, d.owner_id FROM cards c JOIN decks d ON d.id = c.deck_id WHERE c.id = ?",
+                        (cid,),
+                    )
+                    if not row:
+                        self._send_json(404, {"ok": False, "error": "Savol topilmadi."})
+                        return
+                    if row["owner_id"] != user["id"] and not user.get("is_admin"):
+                        self._send_json(403, {"ok": False, "error": "Faqat muallif yoki Admin o'chira oladi."})
+                        return
+                    db.execute("DELETE FROM cards WHERE id = ?", (cid,))
+                    recalculate_deck_counts(db, int(row["deck_id"]))
+                    db.commit()
+                finally:
+                    db.close()
+            self._send_json(200, {"ok": True})
+            return
+
         self._send_json(404, {"ok": False, "error": "Manzil topilmadi."})
+
+    def _handle_add_cards_to_deck(self, deck_id: int, user: Dict[str, Any], body: Dict[str, Any]) -> None:
+        raw_cards = body.get("cards")
+        if not isinstance(raw_cards, list):
+            raw_cards = [body]
+
+        valid_cards: List[Dict[str, Any]] = []
+        for rc in raw_cards:
+            if not isinstance(rc, dict):
+                continue
+            q = str(rc.get("q") or "").strip()
+            c_list = [str(x).strip() for x in (rc.get("c") or []) if str(x).strip()]
+            w_list = [str(x).strip() for x in (rc.get("w") or []) if str(x).strip()]
+            img = str(rc.get("img") or rc.get("image_url") or "").strip()
+            if not q and img:
+                q = "Rasmda ko'rsatilgan savolga to'g'ri javobni toping:"
+            if not q or not c_list or not w_list:
+                continue
+            occl = _sanitize_occlusions(rc.get("occlusions"))
+            exp_obj = rc.get("x") if isinstance(rc.get("x"), dict) and rc.get("x", {}).get("why") else None
+            valid_cards.append(
+                {
+                    "q": q,
+                    "c": c_list,
+                    "w": w_list,
+                    "n": str(rc.get("n") or "").strip(),
+                    "img": img,
+                    "occlusions": occl,
+                    "x": exp_obj,
+                }
+            )
+
+        if not valid_cards:
+            self._send_json(400, {"ok": False, "error": "Savol, kamida 1 ta to'g'ri javob va noto'g'ri variantlarni kiriting."})
+            return
+
+        want_topic_id = int(body.get("topic_id") or 0)
+        want_topic_title = str(body.get("topic_title") or "").strip()
+
+        with DB_LOCK:
+            db = get_db()
+            try:
+                deck = db.fetchone("SELECT id, owner_id FROM decks WHERE id = ?", (deck_id,))
+                if not deck:
+                    self._send_json(404, {"ok": False, "error": "Baza topilmadi."})
+                    return
+                if deck["owner_id"] != user["id"] and not user.get("is_admin"):
+                    self._send_json(403, {"ok": False, "error": "Ushbu bazaga faqat muallif yoki Admin savol qo'sha oladi."})
+                    return
+
+                topic_row = None
+                if want_topic_id > 0:
+                    topic_row = db.fetchone("SELECT id FROM topics WHERE id = ? AND deck_id = ?", (want_topic_id, deck_id))
+                if not topic_row and want_topic_title:
+                    max_t = db.fetchone("SELECT COALESCE(MAX(position), 0) AS m FROM topics WHERE deck_id = ?", (deck_id,))
+                    topic_id = db.insert_id(
+                        "INSERT INTO topics (deck_id, position, title, card_count) VALUES (?, ?, ?, 0)",
+                        (deck_id, int(max_t["m"]) + 1, want_topic_title),
+                    )
+                elif topic_row:
+                    topic_id = int(topic_row["id"])
+                else:
+                    first_t = db.fetchone("SELECT id FROM topics WHERE deck_id = ? ORDER BY position ASC LIMIT 1", (deck_id,))
+                    if first_t:
+                        topic_id = int(first_t["id"])
+                    else:
+                        topic_id = db.insert_id(
+                            "INSERT INTO topics (deck_id, position, title, card_count) VALUES (?, 1, 'Asosiy mavzu', 0)",
+                            (deck_id,),
+                        )
+
+                max_pos_row = db.fetchone("SELECT COALESCE(MAX(position), 0) AS m FROM cards WHERE deck_id = ?", (deck_id,))
+                next_pos = int(max_pos_row["m"]) + 1
+                added_ids: List[int] = []
+
+                for vc in valid_cards:
+                    occl_str = json.dumps(vc["occlusions"], ensure_ascii=False) if vc["occlusions"] else ""
+                    exp_str = json.dumps(vc["x"], ensure_ascii=False) if vc["x"] else ""
+                    cid = db.insert_id(
+                        """
+                        INSERT INTO cards (deck_id, topic_id, position, question, correct_json, wrong_json, note, explain_json, image_url, occlusion_json)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            deck_id,
+                            topic_id,
+                            next_pos,
+                            vc["q"],
+                            json.dumps(vc["c"], ensure_ascii=False),
+                            json.dumps(vc["w"], ensure_ascii=False),
+                            vc["n"],
+                            exp_str,
+                            vc["img"],
+                            occl_str,
+                        ),
+                    )
+                    added_ids.append(cid)
+                    next_pos += 1
+
+                    for m in MEDIA_URL_RE.finditer(vc["img"] + " " + " ".join(vc["c"] + vc["w"])):
+                        db.execute(
+                            "UPDATE media_files SET deck_id = ? WHERE id = ? AND (deck_id IS NULL OR owner_id = ?)",
+                            (deck_id, int(m.group(1)), user["id"]),
+                        )
+
+                recalculate_deck_counts(db, deck_id)
+                db.commit()
+            finally:
+                db.close()
+
+        self._send_json(200, {"ok": True, "added_count": len(added_ids), "card_ids": added_ids, "topic_id": topic_id})
+
+    def _handle_patch_card(self, card_id: int, user: Dict[str, Any], body: Dict[str, Any]) -> None:
+        with DB_LOCK:
+            db = get_db()
+            try:
+                row = db.fetchone(
+                    """
+                    SELECT c.*, d.owner_id
+                    FROM cards c
+                    JOIN decks d ON d.id = c.deck_id
+                    WHERE c.id = ?
+                    """,
+                    (card_id,),
+                )
+                if not row:
+                    self._send_json(404, {"ok": False, "error": "Savol topilmadi."})
+                    return
+                if row["owner_id"] != user["id"] and not user.get("is_admin"):
+                    self._send_json(403, {"ok": False, "error": "Ruxsat yo'q."})
+                    return
+
+                new_q = str(body["q"]).strip() if "q" in body else row["question"]
+                new_c = (
+                    [str(x).strip() for x in (body.get("c") or []) if str(x).strip()]
+                    if "c" in body
+                    else json.loads(row["correct_json"])
+                )
+                new_w = (
+                    [str(x).strip() for x in (body.get("w") or []) if str(x).strip()]
+                    if "w" in body
+                    else json.loads(row["wrong_json"])
+                )
+                new_note = str(body["n"]).strip() if "n" in body else row["note"]
+                new_img = str(body["img"]).strip() if "img" in body else (row.get("image_url") or "")
+                if "occlusions" in body:
+                    occl_list = _sanitize_occlusions(body.get("occlusions"))
+                    new_occl = json.dumps(occl_list, ensure_ascii=False) if occl_list else ""
+                else:
+                    new_occl = row.get("occlusion_json") or ""
+                    occl_list = json.loads(new_occl) if new_occl else []
+
+                if not new_q or not new_c or not new_w:
+                    self._send_json(400, {"ok": False, "error": "Savol va javob variantlari bo'sh bo'lmasligi kerak."})
+                    return
+
+                clear_exp = bool(body.get("clear_explain")) or (
+                    ("q" in body and new_q != row["question"])
+                    or ("img" in body and new_img != (row.get("image_url") or ""))
+                )
+                new_exp = "" if clear_exp else (row.get("explain_json") or "")
+
+                db.execute(
+                    """
+                    UPDATE cards
+                    SET question = ?, correct_json = ?, wrong_json = ?, note = ?, image_url = ?, occlusion_json = ?, explain_json = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        new_q,
+                        json.dumps(new_c, ensure_ascii=False),
+                        json.dumps(new_w, ensure_ascii=False),
+                        new_note,
+                        new_img,
+                        new_occl,
+                        new_exp,
+                        card_id,
+                    ),
+                )
+
+                for m in MEDIA_URL_RE.finditer(new_img + " " + " ".join(new_c + new_w)):
+                    db.execute(
+                        "UPDATE media_files SET deck_id = ? WHERE id = ? AND (deck_id IS NULL OR owner_id = ?)",
+                        (row["deck_id"], int(m.group(1)), user["id"]),
+                    )
+                db.commit()
+            finally:
+                db.close()
+
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "card": {
+                    "id": card_id,
+                    "q": new_q,
+                    "c": new_c,
+                    "w": new_w,
+                    "n": new_note,
+                    "img": new_img,
+                    "occlusions": occl_list,
+                    "x": json.loads(new_exp) if new_exp else None,
+                },
+            },
+        )
 
     # ------------------------------------------------------------------
     # Data query helpers
@@ -781,12 +1295,26 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
     def _handle_list_decks(self, user: Optional[Dict[str, Any]]) -> None:
         db = get_db()
         try:
-            pub_rows = db.fetchall("SELECT * FROM decks WHERE is_public = 1 ORDER BY created_at DESC")
+            pub_rows = db.fetchall(
+                """
+                SELECT d.*,
+                       (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id AND c.image_url != '') AS image_cards
+                FROM decks d
+                WHERE d.is_public = 1
+                ORDER BY d.created_at DESC
+                """
+            )
             my_rows = []
             progress_map: Dict[int, Dict[str, int]] = {}
             if user:
                 my_rows = db.fetchall(
-                    "SELECT * FROM decks WHERE owner_id = ? AND is_public = 0 ORDER BY created_at DESC",
+                    """
+                    SELECT d.*,
+                           (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id AND c.image_url != '') AS image_cards
+                    FROM decks d
+                    WHERE d.owner_id = ? AND d.is_public = 0
+                    ORDER BY d.created_at DESC
+                    """,
                     (user["id"],),
                 )
                 prog_rows = db.fetchall(
@@ -810,6 +1338,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 pm = progress_map.get(d["id"], {"mastered": 0, "learning": 0})
                 d["mastered_cards"] = pm["mastered"]
                 d["learning_cards"] = pm["learning"]
+                d["image_cards"] = int(d.get("image_cards") or 0)
                 d["can_edit"] = bool(user and (user["id"] == d["owner_id"] or user.get("is_admin")))
                 return d
 
@@ -827,7 +1356,6 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
     def _handle_get_deck(self, deck_id: int, user: Optional[Dict[str, Any]], via_share: bool) -> None:
         cfg = get_settings(include_secrets=False)
         demo_limit = max(1, int(cfg.get("free_demo_limit") or 15))
-        has_full_access = bool(user and (user.get("is_paid") or user.get("is_admin")))
 
         db = get_db()
         try:
@@ -837,6 +1365,8 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 return
 
             is_owner = bool(user and user["id"] == deck["owner_id"])
+            has_full_access = bool(is_owner or (user and (user.get("is_paid") or user.get("is_admin"))))
+
             if not deck["is_public"] and not is_owner and not via_share and not (user and user.get("is_admin")):
                 self._send_json(403, {"ok": False, "error": "Bu shaxsiy bazaga kirish ruxsati yo'q."})
                 return
@@ -860,13 +1390,22 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                     }
 
             card_rows = db.fetchall(
-                "SELECT id, topic_id, position, question, correct_json, wrong_json, note, explain_json FROM cards WHERE deck_id = ? ORDER BY position ASC",
+                """
+                SELECT id, topic_id, position, question, correct_json, wrong_json, note, explain_json, image_url, occlusion_json
+                FROM cards
+                WHERE deck_id = ?
+                ORDER BY position ASC
+                """,
                 (deck_id,),
             )
 
             cards_out = []
             locked_count = 0
+            image_cards_count = 0
             for idx, cr in enumerate(card_rows):
+                img_url = cr.get("image_url") or ""
+                if img_url or IMG_TOKEN_RE.search(cr.get("correct_json") or "") or IMG_TOKEN_RE.search(cr.get("wrong_json") or ""):
+                    image_cards_count += 1
                 is_locked = (not has_full_access) and (idx >= demo_limit)
                 if is_locked:
                     locked_count += 1
@@ -879,11 +1418,23 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                             "c": [],
                             "w": [],
                             "n": "",
+                            "img": "",
+                            "has_img": bool(img_url),
+                            "occlusions": [],
                             "locked": True,
                             "srs": {"box": -1, "star": False, "err": 0, "due": 0},
                         }
                     )
                 else:
+                    occl_raw = cr.get("occlusion_json") or ""
+                    try:
+                        occl_parsed = json.loads(occl_raw) if occl_raw else []
+                    except Exception:
+                        occl_parsed = []
+                    try:
+                        exp_parsed = json.loads(cr["explain_json"]) if cr.get("explain_json") else None
+                    except Exception:
+                        exp_parsed = None
                     cards_out.append(
                         {
                             "id": cr["id"],
@@ -893,13 +1444,16 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                             "c": json.loads(cr["correct_json"]),
                             "w": json.loads(cr["wrong_json"]),
                             "n": cr["note"],
-                            "x": (json.loads(cr["explain_json"]) if cr.get("explain_json") else None),
+                            "img": img_url,
+                            "occlusions": occl_parsed,
+                            "x": exp_parsed,
                             "locked": False,
                             "srs": srs_by_card.get(cr["id"], {"box": -1, "star": False, "err": 0, "due": 0}),
                         }
                     )
 
             deck["can_edit"] = bool(is_owner or (user and user.get("is_admin")))
+            deck["image_cards"] = image_cards_count
             self._send_json(
                 200,
                 {
@@ -951,17 +1505,18 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
 
             promos = db.fetchall("SELECT * FROM promo_codes ORDER BY id DESC")
 
+            # Lazy-load receipts (`receipt_data_url` excluded here to stay well below Vercel 4.5MB limit!)
             pay_requests = db.fetchall(
                 """
                 SELECT pr.id, pr.user_id, u.full_name, u.phone, pr.amount_uzs, pr.promo_code, pr.sender_note,
-                       pr.receipt_data_url, pr.status, pr.admin_note, pr.created_at, pr.reviewed_at
+                       pr.status, pr.admin_note, pr.created_at, pr.reviewed_at
                 FROM payment_requests pr
                 JOIN users u ON u.id = pr.user_id
                 ORDER BY CASE WHEN pr.status = 'pending' THEN 0 ELSE 1 END, pr.id DESC
                 LIMIT 100
                 """
             )
-            pending_cnt = sum(1 for r in pay_requests if r["status"] == "pending")
+            pending_cnt = int(db.fetchone("SELECT COUNT(*) AS c FROM payment_requests WHERE status = 'pending'")["c"])
 
             self._send_json(
                 200,

@@ -1,14 +1,18 @@
+import base64
 import hashlib
+import io
 import json
 import os
+import re
 import secrets
 import sqlite3
 import tempfile
 import threading
 import time
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 DB_LOCK = threading.RLock()
+_PG_LOCAL = threading.local()
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 PG_URL = (
@@ -59,37 +63,83 @@ DEFAULT_SETTINGS = {
     "payme_secret_key": "",
 }
 
+MEDIA_URL_RE = re.compile(r"/api/media/(\d+)")
+
+
+def _open_new_pg_conn() -> Tuple[Any, bool]:
+    import psycopg2
+
+    dsn = PG_URL
+    if dsn.startswith("postgres://"):
+        dsn = "postgresql://" + dsn[len("postgres://") :]
+
+    is_pooler = "-pooler." in dsn
+    if is_pooler:
+        conn = psycopg2.connect(dsn, connect_timeout=10)
+        with conn.cursor() as cur:
+            cur.execute("SET LOCAL search_path TO antiunitest, public;")
+    else:
+        conn = psycopg2.connect(
+            dsn,
+            connect_timeout=10,
+            options="-c search_path=antiunitest,public",
+        )
+    return conn, is_pooler
+
 
 class DBAdapter:
     """
     Unified database wrapper supporting BOTH:
-    - PostgreSQL (Neon Serverless Postgres isolated in schema `antiunitest`)
+    - PostgreSQL (Neon Serverless Postgres isolated in schema `antiunitest`, cached per worker thread)
     - SQLite (local development & fallback)
     """
 
     def __init__(self) -> None:
         self.is_pg = bool(PG_URL)
+        self._is_pooler = False
         if self.is_pg:
             import psycopg2
             import psycopg2.extras
 
-            dsn = PG_URL
-            if dsn.startswith("postgres://"):
-                dsn = "postgresql://" + dsn[len("postgres://") :]
-
-            is_pooler = "-pooler." in dsn
-            if is_pooler:
-                self._conn = psycopg2.connect(dsn, connect_timeout=10)
-                with self._conn.cursor() as cur:
-                    # Keep inside current transaction (do NOT commit here so PgBouncer preserves search_path!)
-                    cur.execute("SET LOCAL search_path TO antiunitest, public;")
-            else:
-                self._conn = psycopg2.connect(
-                    dsn,
-                    connect_timeout=10,
-                    options="-c search_path=antiunitest,public",
-                )
             self._cur_factory = psycopg2.extras.RealDictCursor
+            conn = getattr(_PG_LOCAL, "conn", None)
+            is_pooler = getattr(_PG_LOCAL, "is_pooler", False)
+            last_used = getattr(_PG_LOCAL, "last_used", 0.0)
+            now = time.time()
+
+            need_fresh = conn is None or getattr(conn, "closed", 1) != 0
+            if not need_fresh and (now - last_used > 15.0):
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT 1;")
+                    conn.rollback()
+                except Exception:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    need_fresh = True
+
+            if need_fresh:
+                conn, is_pooler = _open_new_pg_conn()
+                _PG_LOCAL.conn = conn
+                _PG_LOCAL.is_pooler = is_pooler
+            elif is_pooler:
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute("SET LOCAL search_path TO antiunitest, public;")
+                except Exception:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    conn, is_pooler = _open_new_pg_conn()
+                    _PG_LOCAL.conn = conn
+                    _PG_LOCAL.is_pooler = is_pooler
+
+            _PG_LOCAL.last_used = now
+            self._conn = conn
+            self._is_pooler = is_pooler
         else:
             self._conn = sqlite3.connect(SQLITE_PATH, check_same_thread=False, timeout=30.0)
             self._conn.row_factory = sqlite3.Row
@@ -106,14 +156,39 @@ class DBAdapter:
             return sql.replace("%", "%%").replace("?", "%s")
         return sql
 
+    def _reconnect_pg(self) -> None:
+        try:
+            self._conn.close()
+        except Exception:
+            pass
+        conn, is_pooler = _open_new_pg_conn()
+        _PG_LOCAL.conn = conn
+        _PG_LOCAL.is_pooler = is_pooler
+        _PG_LOCAL.last_used = time.time()
+        self._conn = conn
+        self._is_pooler = is_pooler
+
     def execute(self, sql: str, params: Sequence[Any] = ()) -> Any:
         if self.is_pg:
-            cur = self._conn.cursor(cursor_factory=self._cur_factory)
-            if params:
-                cur.execute(self._adapt_sql(sql, True), tuple(params))
-            else:
-                cur.execute(sql)
-            return cur
+            import psycopg2
+
+            try:
+                cur = self._conn.cursor(cursor_factory=self._cur_factory)
+                if params:
+                    cur.execute(self._adapt_sql(sql, True), tuple(params))
+                else:
+                    cur.execute(sql)
+                _PG_LOCAL.last_used = time.time()
+                return cur
+            except (psycopg2.OperationalError, psycopg2.InterfaceError):
+                self._reconnect_pg()
+                cur = self._conn.cursor(cursor_factory=self._cur_factory)
+                if params:
+                    cur.execute(self._adapt_sql(sql, True), tuple(params))
+                else:
+                    cur.execute(sql)
+                _PG_LOCAL.last_used = time.time()
+                return cur
         return self._conn.execute(sql, tuple(params))
 
     def fetchone(self, sql: str, params: Sequence[Any] = ()) -> Optional[Dict[str, Any]]:
@@ -134,6 +209,7 @@ class DBAdapter:
             else:
                 cur.execute(q)
             row = cur.fetchone()
+            _PG_LOCAL.last_used = time.time()
             return int(row["id"])
         cur = self._conn.execute(sql, tuple(params))
         return int(cur.lastrowid)
@@ -147,13 +223,29 @@ class DBAdapter:
             q = self._adapt_sql(sql, True)
             cur = self._conn.cursor()
             psycopg2.extras.execute_batch(cur, q, seq_of_params, page_size=200)
+            _PG_LOCAL.last_used = time.time()
         else:
             self._conn.executemany(sql, seq_of_params)
 
     def commit(self) -> None:
         self._conn.commit()
+        if self.is_pg:
+            _PG_LOCAL.last_used = time.time()
 
     def close(self) -> None:
+        if self.is_pg:
+            try:
+                if getattr(self._conn, "closed", 1) == 0:
+                    # Rollback any open/aborted read or failed transaction so pooled socket stays clean
+                    self._conn.rollback()
+                    _PG_LOCAL.last_used = time.time()
+            except Exception:
+                try:
+                    self._conn.close()
+                except Exception:
+                    pass
+                _PG_LOCAL.conn = None
+            return
         try:
             self._conn.close()
         except Exception:
@@ -195,6 +287,7 @@ SCHEMA_TABLES_COMMON = [
         is_paid INTEGER NOT NULL DEFAULT 0,
         paid_at BIGINT,
         is_admin INTEGER NOT NULL DEFAULT 0,
+        tg_id TEXT NOT NULL DEFAULT '',
         created_at BIGINT NOT NULL
     )
     """,
@@ -238,7 +331,23 @@ SCHEMA_TABLES_COMMON = [
         question TEXT NOT NULL,
         correct_json TEXT NOT NULL,
         wrong_json TEXT NOT NULL,
-        note TEXT NOT NULL DEFAULT ''
+        note TEXT NOT NULL DEFAULT '',
+        explain_json TEXT NOT NULL DEFAULT '',
+        image_url TEXT NOT NULL DEFAULT '',
+        occlusion_json TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS media_files (
+        id {PK},
+        owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        deck_id INTEGER REFERENCES decks(id) ON DELETE CASCADE,
+        mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+        data_b64 TEXT NOT NULL,
+        width INTEGER NOT NULL DEFAULT 0,
+        height INTEGER NOT NULL DEFAULT 0,
+        byte_size INTEGER NOT NULL DEFAULT 0,
+        created_at BIGINT NOT NULL
     )
     """,
     """
@@ -249,7 +358,7 @@ SCHEMA_TABLES_COMMON = [
         box INTEGER NOT NULL DEFAULT -1,
         starred INTEGER NOT NULL DEFAULT 0,
         errors INTEGER NOT NULL DEFAULT 0,
-        due_step INTEGER NOT NULL DEFAULT 0,
+        due_step BIGINT NOT NULL DEFAULT 0,
         updated_at BIGINT NOT NULL,
         PRIMARY KEY (user_id, card_id)
     )
@@ -260,6 +369,8 @@ SCHEMA_TABLES_COMMON = [
         code TEXT NOT NULL UNIQUE,
         max_uses INTEGER NOT NULL DEFAULT 1,
         used_count INTEGER NOT NULL DEFAULT 0,
+        discount_percent INTEGER NOT NULL DEFAULT 100,
+        is_featured INTEGER NOT NULL DEFAULT 0,
         is_active INTEGER NOT NULL DEFAULT 1,
         created_at BIGINT NOT NULL
     )
@@ -284,6 +395,7 @@ SCHEMA_TABLES_COMMON = [
         id {PK},
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         amount_uzs INTEGER NOT NULL,
+        promo_code TEXT NOT NULL DEFAULT '',
         sender_note TEXT NOT NULL DEFAULT '',
         receipt_data_url TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'pending',
@@ -294,6 +406,7 @@ SCHEMA_TABLES_COMMON = [
     """,
     "CREATE INDEX IF NOT EXISTS idx_cards_deck ON cards(deck_id, position)",
     "CREATE INDEX IF NOT EXISTS idx_topics_deck ON topics(deck_id, position)",
+    "CREATE INDEX IF NOT EXISTS idx_media_deck ON media_files(deck_id)",
     "CREATE INDEX IF NOT EXISTS idx_srs_user_deck ON srs_progress(user_id, deck_id)",
     "CREATE INDEX IF NOT EXISTS idx_srs_box ON srs_progress(box, user_id)",
     "CREATE INDEX IF NOT EXISTS idx_tx_ext ON transactions(provider, external_id)",
@@ -317,21 +430,35 @@ def ensure_db_ready() -> None:
             for stmt in SCHEMA_TABLES_COMMON:
                 db.execute(stmt.replace("{PK}", pk_type))
 
-            # Migrations: AI explanation cache + Discount Promo Codes
+            # Migrations: AI cache, Image tests, Occlusion, Telegram auth, Discount Promos, BIGINT due_step
             if db.is_pg:
                 db.execute("ALTER TABLE cards ADD COLUMN IF NOT EXISTS explain_json TEXT NOT NULL DEFAULT ''")
+                db.execute("ALTER TABLE cards ADD COLUMN IF NOT EXISTS image_url TEXT NOT NULL DEFAULT ''")
+                db.execute("ALTER TABLE cards ADD COLUMN IF NOT EXISTS occlusion_json TEXT NOT NULL DEFAULT ''")
+                db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS tg_id TEXT NOT NULL DEFAULT ''")
                 db.execute("ALTER TABLE promo_codes ADD COLUMN IF NOT EXISTS discount_percent INTEGER NOT NULL DEFAULT 100")
                 db.execute("ALTER TABLE promo_codes ADD COLUMN IF NOT EXISTS is_featured INTEGER NOT NULL DEFAULT 0")
                 db.execute("ALTER TABLE payment_requests ADD COLUMN IF NOT EXISTS promo_code TEXT NOT NULL DEFAULT ''")
+                db.execute("ALTER TABLE srs_progress ALTER COLUMN due_step TYPE BIGINT")
             else:
                 cols_c = [r["name"] for r in db.fetchall("PRAGMA table_info(cards)")]
                 if "explain_json" not in cols_c:
                     db.execute("ALTER TABLE cards ADD COLUMN explain_json TEXT NOT NULL DEFAULT ''")
+                if "image_url" not in cols_c:
+                    db.execute("ALTER TABLE cards ADD COLUMN image_url TEXT NOT NULL DEFAULT ''")
+                if "occlusion_json" not in cols_c:
+                    db.execute("ALTER TABLE cards ADD COLUMN occlusion_json TEXT NOT NULL DEFAULT ''")
+
+                cols_u = [r["name"] for r in db.fetchall("PRAGMA table_info(users)")]
+                if "tg_id" not in cols_u:
+                    db.execute("ALTER TABLE users ADD COLUMN tg_id TEXT NOT NULL DEFAULT ''")
+
                 cols_p = [r["name"] for r in db.fetchall("PRAGMA table_info(promo_codes)")]
                 if "discount_percent" not in cols_p:
                     db.execute("ALTER TABLE promo_codes ADD COLUMN discount_percent INTEGER NOT NULL DEFAULT 100")
                 if "is_featured" not in cols_p:
                     db.execute("ALTER TABLE promo_codes ADD COLUMN is_featured INTEGER NOT NULL DEFAULT 0")
+
                 cols_pr = [r["name"] for r in db.fetchall("PRAGMA table_info(payment_requests)")]
                 if "promo_code" not in cols_pr:
                     db.execute("ALTER TABLE payment_requests ADD COLUMN promo_code TEXT NOT NULL DEFAULT ''")
@@ -342,7 +469,6 @@ def ensure_db_ready() -> None:
                     (k, v),
                 )
 
-            # Seed initial 'First 15 students 50% discount' promo (START50) if promo_codes table is empty
             p_cnt = db.fetchone("SELECT COUNT(*) AS c FROM promo_codes")
             if p_cnt and int(p_cnt["c"]) == 0:
                 db.execute(
@@ -373,6 +499,164 @@ def ensure_db_ready() -> None:
             db.close()
 
 
+# ------------------------------------------------------------------
+# Image Optimization & Media Storage
+# ------------------------------------------------------------------
+def optimize_image_bytes(
+    raw_bytes: bytes,
+    mime_hint: str = "image/jpeg",
+    max_dim: int = 1280,
+    quality: int = 82,
+) -> Tuple[bytes, str, int, int]:
+    """
+    Normalizes EXIF orientation (important for iPhone camera photos!), resizes down to max_dim,
+    and compresses into JPEG (or PNG if small transparent diagram). Falls back gracefully without PIL.
+    """
+    if not raw_bytes:
+        raise ValueError("Bo'sh rasm fayli.")
+    mime_clean = (mime_hint or "image/jpeg").lower().split(";")[0].strip()
+    if mime_clean == "image/svg+xml":
+        return raw_bytes, "image/svg+xml", 0, 0
+
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            im = ImageOps.exif_transpose(im)
+            w, h = im.size
+            if w > max_dim or h > max_dim:
+                if w >= h:
+                    new_w = max_dim
+                    new_h = max(1, round(h * max_dim / w))
+                else:
+                    new_h = max_dim
+                    new_w = max(1, round(w * max_dim / h))
+                resample = getattr(Image, "Resampling", Image).LANCZOS
+                im = im.resize((new_w, new_h), resample)
+                w, h = im.size
+
+            has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+            out = io.BytesIO()
+            if has_alpha:
+                rgba = im.convert("RGBA")
+                white_bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                white_bg.paste(rgba, mask=rgba.split()[3])
+                white_bg.save(out, format="JPEG", quality=quality, optimize=True)
+            else:
+                rgb = im.convert("RGB")
+                rgb.save(out, format="JPEG", quality=quality, optimize=True)
+            return out.getvalue(), "image/jpeg", w, h
+    except Exception:
+        # Fallback if PIL cannot decode (e.g. missing PIL locally or rare format)
+        if mime_clean not in ("image/jpeg", "image/png", "image/webp", "image/gif"):
+            mime_clean = "image/jpeg"
+        return raw_bytes, mime_clean, 0, 0
+
+
+def save_media_bytes(
+    raw_bytes: bytes,
+    mime_type: str = "image/jpeg",
+    owner_id: Optional[int] = None,
+    deck_id: Optional[int] = None,
+    optimize: bool = True,
+    max_dim: int = 1280,
+) -> Dict[str, Any]:
+    if not raw_bytes:
+        raise ValueError("Rasm ma'lumoti bo'sh.")
+    if len(raw_bytes) > 10 * 1024 * 1024:
+        raise ValueError("Rasm hajmi juda katta (maksimum 10 MB).")
+
+    if optimize:
+        final_bytes, final_mime, w, h = optimize_image_bytes(raw_bytes, mime_hint=mime_type, max_dim=max_dim)
+    else:
+        final_bytes, final_mime, w, h = raw_bytes, mime_type or "image/jpeg", 0, 0
+
+    b64 = base64.b64encode(final_bytes).decode("ascii")
+    now = int(time.time())
+    with DB_LOCK:
+        db = get_db()
+        try:
+            # Opportunistically clean up unattached orphan media older than 24 hours
+            db.execute("DELETE FROM media_files WHERE deck_id IS NULL AND created_at < ?", (now - 86400,))
+            mid = db.insert_id(
+                """
+                INSERT INTO media_files (owner_id, deck_id, mime_type, data_b64, width, height, byte_size, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (owner_id, deck_id, final_mime, b64, w, h, len(final_bytes), now),
+            )
+            db.commit()
+        finally:
+            db.close()
+
+    return {
+        "id": mid,
+        "url": f"/api/media/{mid}",
+        "mime_type": final_mime,
+        "width": w,
+        "height": h,
+        "byte_size": len(final_bytes),
+    }
+
+
+def parse_data_url(data_url: str) -> Tuple[bytes, str]:
+    s = (data_url or "").strip()
+    if not s:
+        raise ValueError("Rasm tanlanmagan.")
+    mime = "image/jpeg"
+    if s.startswith("data:"):
+        header, b64_part = s.split(",", 1)
+        m = re.match(r"^data:([^;]+)", header, re.IGNORECASE)
+        if m:
+            mime = m.group(1).lower()
+    else:
+        b64_part = s
+    raw = base64.b64decode(b64_part)
+    return raw, mime
+
+
+def save_media_data_url(
+    data_url: str,
+    owner_id: Optional[int] = None,
+    deck_id: Optional[int] = None,
+    max_dim: int = 1280,
+) -> Dict[str, Any]:
+    raw, mime = parse_data_url(data_url)
+    return save_media_bytes(raw, mime_type=mime, owner_id=owner_id, deck_id=deck_id, optimize=True, max_dim=max_dim)
+
+
+def get_media_file(media_id: int) -> Optional[Dict[str, Any]]:
+    db = get_db()
+    try:
+        return db.fetchone(
+            "SELECT id, mime_type, data_b64, width, height, byte_size, created_at FROM media_files WHERE id = ?",
+            (media_id,),
+        )
+    finally:
+        db.close()
+
+
+def _collect_media_ids_from_card(card: Dict[str, Any]) -> List[int]:
+    ids: List[int] = []
+    chunks = [
+        str(card.get("img") or card.get("image_url") or ""),
+        str(card.get("q") or card.get("question") or ""),
+    ]
+    for opt in card.get("c") or []:
+        chunks.append(str(opt))
+    for opt in card.get("w") or []:
+        chunks.append(str(opt))
+    for ch in chunks:
+        for m in MEDIA_URL_RE.finditer(ch):
+            mid = int(m.group(1))
+            if mid not in ids:
+                ids.append(mid)
+    return ids
+
+
+# ------------------------------------------------------------------
+# Promos, Settings, Sessions, Decks & Leaderboard
+# ------------------------------------------------------------------
 def get_featured_promo(base_price_uzs: int) -> Optional[Dict[str, Any]]:
     db = get_db()
     try:
@@ -424,6 +708,8 @@ def get_settings(include_secrets: bool = False) -> Dict[str, str]:
         if not include_secrets:
             data.pop("click_secret_key", None)
             data.pop("payme_secret_key", None)
+            data.pop("tg_bot_token", None)
+            data.pop("tg_admin_chat_ids", None)
         return data
     finally:
         db.close()
@@ -468,7 +754,7 @@ def get_user_by_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
         now = int(time.time())
         return db.fetchone(
             """
-            SELECT u.id, u.phone, u.full_name, u.is_paid, u.paid_at, u.is_admin, u.created_at
+            SELECT u.id, u.phone, u.full_name, u.is_paid, u.paid_at, u.is_admin, u.tg_id, u.created_at
             FROM sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token = ? AND s.expires_at > ?
@@ -477,6 +763,20 @@ def get_user_by_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
         )
     finally:
         db.close()
+
+
+def recalculate_deck_counts(db: DBAdapter, deck_id: int) -> None:
+    topics = db.fetchall("SELECT id FROM topics WHERE deck_id = ? ORDER BY position ASC, id ASC", (deck_id,))
+    total_cards = 0
+    for idx, t in enumerate(topics, start=1):
+        cnt_row = db.fetchone("SELECT COUNT(*) AS c FROM cards WHERE topic_id = ?", (t["id"],))
+        c_cnt = int(cnt_row["c"]) if cnt_row else 0
+        total_cards += c_cnt
+        db.execute("UPDATE topics SET position = ?, card_count = ? WHERE id = ?", (idx, c_cnt, t["id"]))
+    db.execute(
+        "UPDATE decks SET total_cards = ?, total_topics = ? WHERE id = ?",
+        (total_cards, len(topics), deck_id),
+    )
 
 
 def save_deck_with_topics(
@@ -515,6 +815,7 @@ def save_deck_with_topics(
                 ),
             )
             global_pos = 1
+            linked_media_ids: List[int] = []
 
             for t_idx, topic in enumerate(topics_payload, start=1):
                 t_cards = topic.get("cards", [])
@@ -524,24 +825,41 @@ def save_deck_with_topics(
                 )
                 card_rows = []
                 for card in t_cards:
+                    img_url = str(card.get("img") or card.get("image_url") or "").strip()
+                    occl_raw = card.get("occlusions") or card.get("occlusion") or []
+                    occl_str = json.dumps(occl_raw, ensure_ascii=False) if occl_raw else ""
+                    exp_raw = card.get("x") or card.get("explain") or None
+                    exp_str = json.dumps(exp_raw, ensure_ascii=False) if isinstance(exp_raw, dict) and exp_raw.get("why") else ""
+                    for mid in _collect_media_ids_from_card(card):
+                        if mid not in linked_media_ids:
+                            linked_media_ids.append(mid)
                     card_rows.append(
                         (
                             deck_id,
                             topic_id,
                             global_pos,
-                            card["q"],
-                            json.dumps(card["c"], ensure_ascii=False),
-                            json.dumps(card["w"], ensure_ascii=False),
-                            card.get("n", ""),
+                            str(card.get("q") or "").strip(),
+                            json.dumps(card.get("c") or [], ensure_ascii=False),
+                            json.dumps(card.get("w") or [], ensure_ascii=False),
+                            str(card.get("n") or ""),
+                            exp_str,
+                            img_url,
+                            occl_str,
                         )
                     )
                     global_pos += 1
                 db.executemany(
                     """
-                    INSERT INTO cards (deck_id, topic_id, position, question, correct_json, wrong_json, note)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO cards (deck_id, topic_id, position, question, correct_json, wrong_json, note, explain_json, image_url, occlusion_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     card_rows,
+                )
+
+            for mid in linked_media_ids:
+                db.execute(
+                    "UPDATE media_files SET deck_id = ? WHERE id = ? AND (deck_id IS NULL OR owner_id = ?)",
+                    (deck_id, mid, owner_id),
                 )
 
             db.commit()

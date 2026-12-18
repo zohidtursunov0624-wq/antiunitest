@@ -53,7 +53,11 @@ def _stem_uz(word: str) -> str:
 
 
 def _extract_card_terms(card: Dict[str, Any]) -> Tuple[Counter, Dict[str, str]]:
-    text = card["q"] + " " + " ".join(card.get("c", []))
+    clean_q = re.sub(r"\[img:/api/media/\d+\]", " ", str(card.get("q") or ""))
+    clean_c = re.sub(r"\[img:/api/media/\d+\]", " ", " ".join(card.get("c", [])))
+    text = clean_q + " " + clean_c
+    if len(text.split()) < 4 and card.get("w"):
+        text += " " + re.sub(r"\[img:/api/media/\d+\]", " ", " ".join(card.get("w", [])))
     counts: Counter = Counter()
     surfaces: Dict[str, Counter] = defaultdict(Counter)
 

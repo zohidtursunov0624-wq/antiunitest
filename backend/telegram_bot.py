@@ -1,13 +1,16 @@
 import base64
+import hashlib
+import hmac
 import json
 import os
 import secrets
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
 
-from database import DB_LOCK, get_db, get_featured_promo, get_settings, update_settings, verify_password
+from database import DB_LOCK, get_db, get_featured_promo, get_settings, optimize_image_bytes, update_settings, verify_password
 from payments import review_payment_receipt
 
 
@@ -160,7 +163,8 @@ def notify_admins_new_receipt(request_id: int) -> None:
         b64_part = data_url
 
     try:
-        img_bytes = base64.b64decode(b64_part)
+        raw_bytes = base64.b64decode(b64_part)
+        img_bytes, _, _, _ = optimize_image_bytes(raw_bytes, max_dim=1100, quality=80)
     except Exception:
         img_bytes = b""
 
@@ -460,3 +464,36 @@ def handle_telegram_webhook(update: Dict[str, Any], site_url: str = "https://ant
     }
     tg_api_json("sendMessage", {"chat_id": chat_id, "text": welcome, "parse_mode": "HTML", "reply_markup": markup}, token=bt)
     return {"ok": True}
+
+
+def verify_telegram_webapp_init_data(init_data: str) -> Optional[Dict[str, Any]]:
+    """
+    Validates Telegram Mini App `window.Telegram.WebApp.initData` via HMAC-SHA256
+    so iPhone & Android Telegram users can sign in with 1 tap without typing passwords.
+    """
+    bt = get_bot_token()
+    if not bt or not init_data:
+        return None
+    try:
+        parsed = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
+        received_hash = parsed.pop("hash", "")
+        if not received_hash:
+            return None
+        auth_date = int(parsed.get("auth_date") or 0)
+        if auth_date and abs(time.time() - auth_date) > 7 * 86400:
+            return None
+        data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
+        secret_key = hmac.new(b"WebAppData", bt.encode("utf-8"), hashlib.sha256).digest()
+        calc_hash = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not secrets.compare_digest(calc_hash, received_hash.lower()):
+            return None
+        user_raw = parsed.get("user")
+        if not user_raw:
+            return None
+        user_obj = json.loads(user_raw)
+        if not user_obj.get("id"):
+            return None
+        return user_obj
+    except Exception:
+        return None
+

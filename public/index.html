@@ -2,9 +2,17 @@
 <html lang="uz">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AntiUniTest — Universal Imtihon Bazalari, Anki & Reyting Platformasi</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1120" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="AntiUniTest" />
+  <title>AntiUniTest — Universal Imtihon Bazalari, Rasmli Anki & Reyting</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
   <link rel="stylesheet" href="/styles.css" />
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
 
@@ -15,16 +23,16 @@
         <span class="brand-logo">AU</span>
         <div>
           <div class="brand-title" id="uiPlatformName">AntiUniTest</div>
-          <div style="font-size:11px; color:var(--muted)" id="uiNavSub">Universal Baza • Anki • Reyting</div>
+          <div class="brand-sub" style="font-size:11px; color:var(--muted)" id="uiNavSub">Universal Baza • Rasmli Anki • Reyting</div>
         </div>
       </div>
 
       <div class="nav-actions">
-        <button class="btn btn-outline" id="btnNavLibrary">📚 Bazalar</button>
-        <button class="btn btn-outline" id="btnNavLeaderboard">🏆 Reyting</button>
-        <button class="btn btn-primary" id="btnNavUpload">➕ Baza yuklash</button>
-        <button class="btn btn-amber hidden" id="btnNavUpgrade">💎 24,990 so'm • Ochish</button>
-        <span class="badge badge-green hidden" id="badgePremium">💎 Premium Faol</span>
+        <button class="btn btn-outline desktop-nav-only" id="btnNavLibrary">📚 Bazalar</button>
+        <button class="btn btn-outline desktop-nav-only" id="btnNavLeaderboard">🏆 Reyting</button>
+        <button class="btn btn-primary desktop-nav-only" id="btnNavUpload">➕ Baza / Rasm yuklash</button>
+        <button class="btn btn-amber hidden desktop-nav-only" id="btnNavUpgrade">💎 24,990 so'm • Ochish</button>
+        <span class="badge badge-green hidden" id="badgePremium">💎 Premium</span>
         <button class="btn btn-outline hidden" id="btnNavAdmin">🛡 Admin</button>
         <button class="btn btn-outline" id="btnThemeToggle" title="Kun / Tun rejimi">🌓</button>
         <button class="btn btn-outline" id="btnNavAuth">👤 Kirish</button>
@@ -38,22 +46,23 @@
     <!-- VIEW 1: HOME / LIBRARY + MINI LIVE LEADERBOARD                   -->
     <!-- ================================================================ -->
     <section id="viewLibrary">
-      <div id="heroPromoBanner" class="hidden" style="margin-bottom:14px; padding:13px 18px; border-radius:16px; background:linear-gradient(135deg, rgba(245,158,11,0.22), rgba(244,63,94,0.16)); border:1.5px solid var(--amber); display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap">
+      <div id="heroPromoBanner" class="hidden" style="margin-bottom:14px; padding:13px 16px; border-radius:16px; background:linear-gradient(135deg, rgba(245,158,11,0.22), rgba(244,63,94,0.16)); border:1.5px solid var(--amber); display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap">
         <div style="font-size:13.5px; line-height:1.45" id="heroPromoText"></div>
         <button class="btn btn-amber" id="btnHeroApplyPromo">🔥 50% Chegirma bilan olish →</button>
       </div>
 
       <div class="hero">
         <div>
-          <span class="badge badge-primary" style="margin-bottom:8px">🔥 Imtihonlarga 3 barobar tez tayyorlaning</span>
-          <h1 id="uiHeroTitle">Har qanday bazani tashlang — o'zi mavzulashtirib, Anki qilib beradi!</h1>
+          <span class="badge badge-primary" style="margin-bottom:8px">🔥 Endi Rasmli Testlar, Image Occlusion & iPhone bilan!</span>
+          <h1 id="uiHeroTitle">Matnli va Rasmli bazalarni tashlang — o'zi mavzulashtirib, Anki qilib beradi!</h1>
           <p id="uiHeroSub">
-            Word (.docx) va .txt formatdagi Hemis, MyTest (#/+/-), qalin yoki rangli belgilangan bazalarni avtomatik taniydi,
-            mavzularga bo'ladi va do'stlaringiz bilan 🏆 Reytingda bellashib yodlash imkonini beradi.
+            Word (.docx ichidagi rasmlari bilan!), .txt, shuningdek iPhone kamera/galereyadan <b>skrinshot va rasmli testlarni</b>
+            yuklab, <b>Image Occlusion (rasm qismini yashirish) + AI Vizual Mnemonika + 🏆 Reyting</b> yordamida 3 barobar tez yodlang.
           </p>
         </div>
         <div style="display:flex; gap:10px; flex-wrap:wrap">
-          <button class="btn btn-primary btn-lg" id="btnHeroUpload">➕ O'z bazangizni yuklang (.docx / .txt)</button>
+          <button class="btn btn-primary btn-lg" id="btnHeroUpload">➕ Baza yuklash (.docx / .txt)</button>
+          <button class="btn btn-green btn-lg" id="btnHeroPhotoUpload">📸 Rasmli test yaratish</button>
           <button class="btn btn-amber btn-lg hidden" id="btnHeroBuy">💎 To'liq kirish (24,990 so'm)</button>
         </div>
       </div>
@@ -64,7 +73,10 @@
           <div id="myDecksSection" class="hidden">
             <div class="section-header">
               <h2 style="font-size:17px; font-weight:800">📁 Mening Shaxsiy Bazalarim</h2>
-              <button class="btn btn-outline" id="btnUploadSmall">+ Yangi qo'shish</button>
+              <div style="display:flex; gap:6px">
+                <button class="btn btn-outline btn-sm" id="btnUploadSmall">+ Fayl</button>
+                <button class="btn btn-green btn-sm" id="btnUploadPhotoSmall">📸 Rasmli</button>
+              </div>
             </div>
             <div id="myDecksGrid" class="deck-grid"></div>
           </div>
@@ -82,7 +94,7 @@
         <aside class="card" style="padding:16px">
           <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px">
             <h3 style="font-size:15px; font-weight:800">🏆 Top Yodlaganlar</h3>
-            <button class="btn btn-outline" style="padding:5px 10px; font-size:11.5px" id="btnSeeFullLeaderboard">Barchasi →</button>
+            <button class="btn btn-outline btn-sm" id="btnSeeFullLeaderboard">Barchasi →</button>
           </div>
           <div id="homeMyRankBanner" class="hidden" style="margin-bottom:10px; padding:10px 12px; border-radius:11px; background:var(--primary-soft); border:1px solid var(--primary); font-size:12px"></div>
           <div id="homeLeaderboardList" style="display:flex; flex-direction:column; gap:7px"></div>
@@ -97,11 +109,11 @@
       <div class="card" style="margin-bottom:16px">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap">
           <div>
-            <h1 style="font-size:21px; font-weight:800">🏆 Talabalar Reytingi — Kim nechta savol yodladi?</h1>
+            <h1 style="font-size:20px; font-weight:800">🏆 Talabalar Reytingi — Kim nechta savol yodladi?</h1>
             <p style="font-size:13px; color:var(--muted)">Har bir to'liq yodlangan savol = <b>+10 XP</b>, o'rganilayotgan savol = <b>+3 XP</b></p>
           </div>
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
-            <select id="selLbDeckFilter" class="select" style="width:auto; min-width:220px">
+            <select id="selLbDeckFilter" class="select" style="width:auto; min-width:210px">
               <option value="">🌍 Umumiy Reyting (Barcha bazalar)</option>
             </select>
             <button class="btn btn-outline" id="btnRefreshLb">↻ Yangilash</button>
@@ -122,7 +134,7 @@
               <tr>
                 <th>O'rin</th>
                 <th>Talaba</th>
-                <th>✅ Yodlangan savollar</th>
+                <th>✅ Yodlangan</th>
                 <th>🔥 Jarayonda</th>
                 <th>📚 Bazalar</th>
                 <th>⚡ XP Ball</th>
@@ -138,40 +150,50 @@
     <!-- VIEW 3: STUDY WORKSPACE (TOPICS + ANKI / QUIZ / EXAM / SEARCH)   -->
     <!-- ================================================================ -->
     <section id="viewStudy" class="hidden">
-      <div class="card" style="margin-bottom:14px; padding:14px 18px">
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap">
-          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
-            <button class="btn btn-outline" id="btnBackToLib">← Orqaga</button>
-            <div>
-              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
-                <h2 id="studyDeckTitle" style="font-size:17px; font-weight:800"></h2>
+      <div class="card" style="margin-bottom:12px; padding:13px 16px">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; min-width:0">
+            <button class="btn btn-outline btn-sm" id="btnBackToLib">← Orqaga</button>
+            <div style="min-width:0">
+              <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap">
+                <h2 id="studyDeckTitle" style="font-size:16.5px; font-weight:800"></h2>
                 <span class="badge badge-primary" id="studyDeckSubject"></span>
               </div>
               <div style="font-size:12px; color:var(--muted)" id="studyDeckMeta"></div>
             </div>
           </div>
-          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
-            <button class="btn btn-outline" id="btnDeckLeaderboard">🏆 Shu baza reytingi</button>
-            <button class="btn btn-outline" id="btnShareDeck">🔗 Ulashish</button>
-            <button class="btn btn-outline" id="btnResetDeckProgress">↺ Tozalash</button>
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap">
+            <button class="btn btn-green btn-sm hidden" id="btnAddCardToDeck">📸 + Savol / Rasm</button>
+            <button class="btn btn-outline btn-sm" id="btnDeckLeaderboard">🏆 Reyting</button>
+            <button class="btn btn-outline btn-sm" id="btnShareDeck">🔗 Ulashish</button>
+            <button class="btn btn-outline btn-sm" id="btnResetDeckProgress">↺ Tozalash</button>
           </div>
         </div>
       </div>
 
       <!-- Free Demo Banner if not paid -->
-      <div id="demoBanner" class="card hidden" style="margin-bottom:14px; border-color:var(--amber); background:var(--amber-soft); padding:13px 18px">
+      <div id="demoBanner" class="card hidden" style="margin-bottom:12px; border-color:var(--amber); background:var(--amber-soft); padding:12px 16px">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap">
           <div style="font-size:13px">
             <b>🔒 Bepul Sinov (Demo):</b> Dastlabki <b id="demoLimitNum">15</b> ta savol ochiq.
-            Qolgan <b id="demoLockedNum">0</b> ta savol va barcha mavzularni ochish uchun bir martalik kirishni faollashtiring!
+            Qolgan <b id="demoLockedNum">0</b> ta savolni ochish uchun bir martalik kirishni faollashtiring!
           </div>
-          <button class="btn btn-amber" id="btnDemoUnlock">💎 Barchasini ochish (Click / Payme)</button>
+          <button class="btn btn-amber btn-sm" id="btnDemoUnlock">💎 Barchasini ochish</button>
         </div>
+      </div>
+
+      <!-- Mobile Compact Topic Picker Drawer Toggle (iPhone friendly!) -->
+      <div class="mobile-topic-bar" style="margin-bottom:12px">
+        <div style="min-width:0; flex:1">
+          <div style="font-size:11px; color:var(--muted); font-weight:700">TANLANGAN MAVZU</div>
+          <div id="mobActiveTopicLabel" style="font-size:13.5px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis">📚 Barcha mavzular</div>
+        </div>
+        <button class="btn btn-outline btn-sm" id="btnToggleMobileTopics">📂 Mavzular ▾</button>
       </div>
 
       <div class="study-grid">
         <!-- LEFT SIDEBAR: AUTO-DETECTED TOPICS -->
-        <aside class="card" style="padding:14px">
+        <aside class="card topics-aside mobile-collapsed" id="topicsAsideBox" style="padding:14px">
           <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px">
             <h3 style="font-size:13.5px; font-weight:800">📂 Mavzular (Bo'limlar)</h3>
             <span class="badge badge-muted" id="topicsCountBadge"></span>
@@ -180,19 +202,20 @@
         </aside>
 
         <!-- RIGHT MAIN STUDY PANEL -->
-        <div style="display:flex; flex-direction:column; gap:14px">
-          <div class="card" style="display:flex; flex-direction:column; gap:14px">
+        <div style="display:flex; flex-direction:column; gap:13px; min-width:0">
+          <div class="card" style="display:flex; flex-direction:column; gap:13px">
             <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap">
-              <div class="tabs">
-                <button class="tab-btn active" data-smode="anki">🗂 Anki Kartochka</button>
-                <button class="tab-btn" data-smode="quiz">🎯 Mashq Testi</button>
-                <button class="tab-btn" data-smode="exam">⏱ Imtihon (25/50)</button>
+              <div class="tabs study-modes-tabs">
+                <button class="tab-btn active" data-smode="anki">🗂 Anki</button>
+                <button class="tab-btn" data-smode="quiz">🎯 Test</button>
+                <button class="tab-btn" data-smode="exam">⏱ Imtihon</button>
                 <button class="tab-btn" data-smode="browse">🔍 Qidiruv</button>
               </div>
 
-              <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
-                <select id="selStudyQueue" class="select" style="width:auto; padding:6px 10px; font-size:12.5px">
+              <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; flex:1; justify-content:flex-end">
+                <select id="selStudyQueue" class="select" style="width:auto; min-width:190px; padding:7px 10px">
                   <option value="srs">🧠 Aqlli Anki navbati</option>
+                  <option value="images">🖼 Faqat rasmli savollar</option>
                   <option value="mistakes">🔥 Qiyin va xatolar</option>
                   <option value="starred">⭐ Yulduzchalilar</option>
                   <option value="unmastered">⏳ Yodlanmaganlar</option>
@@ -212,7 +235,7 @@
                 <div class="stat-val" id="stNew">0</div>
               </button>
               <button class="stat-box" data-qjump="mistakes">
-                <div style="font-size:11.5px; color:var(--muted)">🔥 Jarayonda / Qiyin</div>
+                <div style="font-size:11.5px; color:var(--muted)">🔥 Jarayonda</div>
                 <div class="stat-val" style="color:var(--amber)" id="stLearn">0</div>
               </button>
               <button class="stat-box" data-qjump="sequential">
@@ -220,13 +243,13 @@
                 <div class="stat-val" style="color:var(--green)" id="stMast">0</div>
               </button>
               <button class="stat-box" data-qjump="starred">
-                <div style="font-size:11.5px; color:var(--muted)">⭐ Saqlangan / Xato</div>
+                <div style="font-size:11.5px; color:var(--muted)">⭐ Saqlangan</div>
                 <div class="stat-val" style="color:var(--rose)" id="stStar">0</div>
               </button>
             </div>
 
             <div>
-              <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--muted); margin-bottom:5px">
+              <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--muted); margin-bottom:5px; flex-wrap:wrap; gap:6px">
                 <span id="stProgressText">O'zlashtirish: 0%</span>
                 <span id="stAccuracyText">Sessiya aniqligi: —</span>
               </div>
@@ -238,46 +261,57 @@
           </div>
 
           <!-- LOCKED PAYWALL CARD -->
-          <div id="studyLockedCard" class="card hidden" style="text-align:center; padding:36px 22px">
+          <div id="studyLockedCard" class="card hidden" style="text-align:center; padding:34px 20px">
             <div style="font-size:38px; margin-bottom:8px">🔒</div>
-            <h3 style="font-size:19px; font-weight:800; margin-bottom:8px">Ushbu mavzu To'liq (Premium) rejimda ochiladi</h3>
+            <h3 style="font-size:18.5px; font-weight:800; margin-bottom:8px">Ushbu mavzu To'liq (Premium) rejimda ochiladi</h3>
             <p style="font-size:13.5px; color:var(--muted); max-width:460px; margin:0 auto 18px">
-              Bir martalik to'lov (atigi <b class="dyn-price-inline">24,990 so'm</b>) bilan barcha mavzular, cheksiz baza yuklash va Imtihon simulyatorini oching!
+              Bir martalik to'lov (atigi <b class="dyn-price-inline">24,990 so'm</b>) bilan barcha mavzular, rasmli testlar va Imtihon simulyatorini oching!
             </p>
-            <button class="btn btn-amber btn-lg" id="btnUnlockFromCard">💎 Click / Payme orqali hoziroq ochish</button>
+            <button class="btn btn-amber btn-lg" id="btnUnlockFromCard">💎 Hoziroq ochish</button>
           </div>
 
           <!-- SUB-MODE A: ANKI FLASHCARD -->
-          <div id="subAnki" class="card" style="padding:24px">
+          <div id="subAnki" class="card" style="padding:20px">
             <div id="ankiEmptyState" class="hidden" style="text-align:center; padding:24px">
-              <h3 style="font-size:18px; color:var(--green); margin-bottom:8px">🎉 Tanlangan navbatda savol qolmadi!</h3>
-              <button class="btn btn-primary" id="btnAnkiResetQueue">Barcha savollarga qaytish</button>
+              <h3 style="font-size:17.5px; color:var(--green); margin-bottom:10px" id="ankiEmptyMsg">🎉 Tanlangan navbatda savol qolmadi!</h3>
+              <div style="display:flex; justify-content:center; gap:8px; flex-wrap:wrap">
+                <button class="btn btn-primary" id="btnAnkiResetQueue">Barcha savollarga qaytish</button>
+                <button class="btn btn-green hidden" id="btnAnkiAddImgEmpty">📸 Rasmli savol qo'shish</button>
+              </div>
             </div>
 
             <div id="ankiActiveBody">
-              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:16px">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:12px">
                 <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap">
                   <span class="badge badge-muted" id="ankiPosBadge">#1</span>
                   <span class="badge badge-primary" id="ankiTopicBadge">Mavzu</span>
                   <span class="badge badge-amber" id="ankiAnsCountBadge">1 ta javob</span>
                   <span class="badge badge-muted" id="ankiStateBadge">🆕 Yangi</span>
                 </div>
-                <div style="display:flex; align-items:center; gap:6px">
-                  <button class="btn btn-outline" id="btnAnkiPrev">←</button>
-                  <button class="btn btn-outline" id="btnAnkiStar">☆ Saqlash</button>
-                  <button class="btn btn-outline" id="btnAnkiNext">→</button>
+                <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap">
+                  <button class="btn btn-outline btn-sm hidden" id="btnAnkiOcclude" title="Rasm qismini yashirib yodlash">🎭 Yashirish</button>
+                  <button class="btn btn-outline btn-sm hidden" id="btnAnkiEditCard" title="Savol yoki rasmni tahrirlash">✎</button>
+                  <button class="btn btn-outline btn-sm" id="btnAnkiPrev">←</button>
+                  <button class="btn btn-outline btn-sm" id="btnAnkiStar">☆</button>
+                  <button class="btn btn-outline btn-sm" id="btnAnkiNext">→</button>
                 </div>
               </div>
 
-              <h2 id="ankiQText" style="font-size:19px; font-weight:800; line-height:1.4; margin:18px 0 24px"></h2>
+              <!-- Visual Stage (Question Image + Occlusion Masks) -->
+              <div id="ankiVisualWrap" class="visual-stage-wrap hidden"></div>
+
+              <h2 id="ankiQText" style="font-size:18.5px; font-weight:800; line-height:1.42; margin:12px 0 20px"></h2>
 
               <div id="ankiFrontBtnWrap">
                 <button class="btn btn-primary btn-lg" style="width:100%; padding:15px" id="btnAnkiReveal">
-                  👁 Javobni ko'rish (Probel / Space)
+                  👁 Javobni ko'rish
                 </button>
+                <div style="text-align:center; font-size:11.5px; color:var(--muted); margin-top:7px">
+                  iPhone'da chap/o'ngga suring (swipe) yoki rasm ustiga bosib kattalashtiring 🔍
+                </div>
               </div>
 
-              <div id="ankiBackWrap" class="hidden" style="border-top:1px solid var(--border); padding-top:18px; display:flex; flex-direction:column; gap:14px">
+              <div id="ankiBackWrap" class="hidden" style="border-top:1px solid var(--border); padding-top:16px; display:flex; flex-direction:column; gap:14px">
                 <div>
                   <div style="font-size:11.5px; font-weight:800; color:var(--green); text-transform:uppercase; margin-bottom:8px">✓ To'g'ri javoblar (+):</div>
                   <div id="ankiCorrectBox" style="display:flex; flex-direction:column; gap:8px"></div>
@@ -294,23 +328,23 @@
                   <div id="ankiWrongBox" class="hidden" style="margin-top:8px; display:flex; flex-direction:column; gap:6px"></div>
                 </div>
 
-                <div style="margin-top:6px">
-                  <div style="text-align:center; font-size:12px; color:var(--muted); margin-bottom:8px">Qanchalik eslay oldingiz? (Klaviatura: 1, 2, 3, 4)</div>
+                <div style="margin-top:4px">
+                  <div style="text-align:center; font-size:12px; color:var(--muted); margin-bottom:8px">Qanchalik eslay oldingiz?</div>
                   <div class="grade-grid">
                     <button class="grade-card" data-agrade="0" style="background:var(--rose-soft); border-color:rgba(244,63,94,0.45)">
-                      <div style="font-weight:800; font-size:12.5px; color:var(--rose)">1 · Yana</div>
-                      <div style="font-size:11px; color:var(--muted)">3 savoldan so'ng</div>
+                      <div style="font-weight:800; font-size:13px; color:var(--rose)">1 · Yana</div>
+                      <div style="font-size:11px; color:var(--muted)">Qayta so'ralsin</div>
                     </button>
                     <button class="grade-card" data-agrade="1" style="background:var(--amber-soft); border-color:rgba(245,158,11,0.45)">
-                      <div style="font-weight:800; font-size:12.5px; color:var(--amber)">2 · Qiyin</div>
+                      <div style="font-weight:800; font-size:13px; color:var(--amber)">2 · Qiyin</div>
                       <div style="font-size:11px; color:var(--muted)">+3 XP</div>
                     </button>
                     <button class="grade-card" data-agrade="2" style="background:var(--sky-soft); border-color:rgba(14,165,233,0.45)">
-                      <div style="font-weight:800; font-size:12.5px; color:var(--sky)">3 · Yaxshi</div>
-                      <div style="font-size:11px; color:var(--muted)">Keyingi bosqich</div>
+                      <div style="font-weight:800; font-size:13px; color:var(--sky)">3 · Yaxshi</div>
+                      <div style="font-size:11px; color:var(--muted)">Keyingi qadam</div>
                     </button>
                     <button class="grade-card" data-agrade="3" style="background:var(--green-soft); border-color:rgba(16,185,129,0.45)">
-                      <div style="font-weight:800; font-size:12.5px; color:var(--green)">4 · Oson</div>
+                      <div style="font-weight:800; font-size:13px; color:var(--green)">4 · Oson</div>
                       <div style="font-size:11px; color:var(--muted)">Yodlandi (+10 XP)</div>
                     </button>
                   </div>
@@ -320,56 +354,62 @@
           </div>
 
           <!-- SUB-MODE B: PRACTICE QUIZ -->
-          <div id="subQuiz" class="card hidden" style="padding:24px">
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:14px">
+          <div id="subQuiz" class="card hidden" style="padding:20px">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:12px">
               <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap">
                 <span class="badge badge-muted" id="quizPosBadge">#1</span>
                 <span class="badge badge-primary" id="quizTopicBadge">Mavzu</span>
                 <span class="badge badge-amber" id="quizHintBadge">1 ta belgilang</span>
               </div>
-              <button class="btn btn-outline" id="btnQuizStar">☆ Saqlash</button>
+              <div style="display:flex; gap:6px">
+                <button class="btn btn-outline btn-sm hidden" id="btnQuizEditCard" title="Savol yoki rasmni tahrirlash">✎</button>
+                <button class="btn btn-outline btn-sm" id="btnQuizStar">☆ Saqlash</button>
+              </div>
             </div>
 
-            <h2 id="quizQText" style="font-size:18px; font-weight:800; margin-bottom:16px"></h2>
+            <div id="quizVisualWrap" class="visual-stage-wrap hidden"></div>
+
+            <h2 id="quizQText" style="font-size:17.5px; font-weight:800; margin-bottom:14px; line-height:1.4"></h2>
             <div id="quizOptsList" style="display:flex; flex-direction:column; gap:8px"></div>
             <div id="quizFeedbackBox" class="hidden" style="margin-top:14px; padding:12px 14px; border-radius:12px; font-size:13px"></div>
             <div id="quizExplainBox" style="margin-top:12px"></div>
 
             <div style="display:flex; align-items:center; justify-content:space-between; margin-top:18px; gap:10px; flex-wrap:wrap">
-              <span style="font-size:12px; color:var(--muted)">Klaviatura: 1–9 belgilash · Enter tekshirish</span>
-              <div>
-                <button class="btn btn-primary btn-lg" id="btnQuizCheck">Tekshirish (Enter)</button>
-                <button class="btn btn-primary btn-lg hidden" id="btnQuizNext">Keyingi savol → (Enter)</button>
+              <span class="desktop-nav-only" style="font-size:12px; color:var(--muted)">Klaviatura: 1–9 belgilash · Enter tekshirish</span>
+              <div style="margin-left:auto; width:100%; display:flex; justify-content:flex-end">
+                <button class="btn btn-primary btn-lg" style="min-width:190px" id="btnQuizCheck">Tekshirish ✓</button>
+                <button class="btn btn-primary btn-lg hidden" style="min-width:190px" id="btnQuizNext">Keyingi savol →</button>
               </div>
             </div>
           </div>
 
           <!-- SUB-MODE C: TIMED EXAM SIMULATOR -->
-          <div id="subExam" class="card hidden" style="padding:24px">
+          <div id="subExam" class="card hidden" style="padding:20px">
             <div id="examSetupView" style="text-align:center; padding:16px 0">
               <h3 style="font-size:19px; font-weight:800; margin-bottom:8px">⏱ Real Hemis Imtihon Simulyatori</h3>
               <p style="font-size:13.5px; color:var(--muted); max-width:460px; margin:0 auto 18px">
-                Tanlangan mavzu yoki butun bazadan tasodifiy savollar tushadi, variantlar aralashtiriladi va yakunda baho hamda xatolar tahlili chiqadi.
+                Tanlangan mavzu yoki butun bazadan (shu jumladan rasmli savollardan) tasodifiy test tushadi va yakunda baho hamda xatolar tahlili chiqadi.
               </p>
               <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap">
-                <button class="btn btn-outline btn-lg exam-start-btn" data-ecount="15">15 ta savol (15 daqiqa)</button>
-                <button class="btn btn-primary btn-lg exam-start-btn" data-ecount="25">25 ta savol (25 daqiqa)</button>
-                <button class="btn btn-green btn-lg exam-start-btn" data-ecount="50">50 ta savol (50 daqiqa)</button>
+                <button class="btn btn-outline btn-lg exam-start-btn" data-ecount="15">15 ta savol (15 daq)</button>
+                <button class="btn btn-primary btn-lg exam-start-btn" data-ecount="25">25 ta savol (25 daq)</button>
+                <button class="btn btn-green btn-lg exam-start-btn" data-ecount="50">50 ta savol (50 daq)</button>
               </div>
             </div>
 
             <div id="examActiveView" class="hidden">
-              <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; flex-wrap:wrap; gap:8px">
+              <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; flex-wrap:wrap; gap:8px">
                 <span class="badge badge-primary" id="examProgressBadge">Savol: 1 / 25</span>
                 <span class="badge badge-rose" id="examTimerBadge" style="font-size:13px">⏱ 25:00</span>
               </div>
-              <h2 id="examQText" style="font-size:18px; font-weight:800; margin-bottom:14px"></h2>
+              <div id="examVisualWrap" class="visual-stage-wrap hidden"></div>
+              <h2 id="examQText" style="font-size:17.5px; font-weight:800; margin-bottom:14px"></h2>
               <div id="examOptsList" style="display:flex; flex-direction:column; gap:8px"></div>
-              <div style="display:flex; justify-content:space-between; margin-top:18px">
+              <div style="display:flex; justify-content:space-between; margin-top:18px; gap:8px; flex-wrap:wrap">
                 <button class="btn btn-outline" id="btnExamPrev">← Oldingi</button>
                 <div style="display:flex; gap:8px">
                   <button class="btn btn-primary" id="btnExamNext">Keyingi →</button>
-                  <button class="btn btn-green" id="btnExamFinish">✓ Imtihonni yakunlash</button>
+                  <button class="btn btn-green" id="btnExamFinish">✓ Yakunlash</button>
                 </div>
               </div>
             </div>
@@ -380,10 +420,14 @@
           <!-- SUB-MODE D: SEARCH & BROWSE -->
           <div id="subBrowse" class="card hidden" style="display:flex; flex-direction:column; gap:12px">
             <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap">
-              <input type="text" id="inpStudySearch" class="input" style="flex:1; min-width:220px" placeholder="🔍 Savol yoki javob ichidan qidirish..." />
+              <input type="text" id="inpStudySearch" class="input" style="flex:1; min-width:200px" placeholder="🔍 Savol yoki javob ichidan qidirish..." />
+              <label style="display:inline-flex; align-items:center; gap:6px; font-size:12.5px; color:var(--muted); cursor:pointer">
+                <input type="checkbox" id="chkStudyOnlyImg" />
+                <span>🖼 Faqat rasmlilar</span>
+              </label>
               <label style="display:inline-flex; align-items:center; gap:6px; font-size:12.5px; color:var(--muted); cursor:pointer">
                 <input type="checkbox" id="chkStudyShowWrong" />
-                <span>Xato variantlarni (-) ham ko'rsatish</span>
+                <span>Xato variantlar (-)</span>
               </label>
             </div>
             <div id="studyBrowseList" style="display:flex; flex-direction:column; gap:10px"></div>
@@ -397,7 +441,7 @@
     <!-- ================================================================ -->
     <section id="viewAdmin" class="hidden" style="display:flex; flex-direction:column; gap:18px">
       <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px">
-        <h1 style="font-size:21px; font-weight:800">🛡 Admin Boshqaruv Paneli</h1>
+        <h1 style="font-size:20px; font-weight:800">🛡 Admin Boshqaruv Paneli</h1>
         <button class="btn btn-outline" id="btnAdminClose">← Platformaga qaytish</button>
       </div>
 
@@ -420,7 +464,7 @@
         </div>
       </div>
 
-      <!-- PENDING PAYMENT RECEIPTS (TOP PRIORITY FOR ADMIN) -->
+      <!-- PENDING PAYMENT RECEIPTS -->
       <div class="card" style="border-color:var(--amber)">
         <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; flex-wrap:wrap; gap:8px">
           <h3 style="font-size:16px; font-weight:800">📩 Kelgan To'lov Cheklari (Karta o'tkazmalari)</h3>
@@ -433,7 +477,7 @@
                 <th>ID / Vaqt</th>
                 <th>Talaba</th>
                 <th>Summa / Izoh</th>
-                <th>Chek (Skrinshot)</th>
+                <th>Chek</th>
                 <th>Holat</th>
                 <th>Amal</th>
               </tr>
@@ -444,8 +488,8 @@
       </div>
 
       <div class="card">
-        <h3 style="font-size:16px; font-weight:800; margin-bottom:14px">⚙️ Karta (`9860...`), Narx (24,990 so'm) va Merchant Sozlamalari</h3>
-        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap:12px">
+        <h3 style="font-size:16px; font-weight:800; margin-bottom:14px">⚙️ Karta, Narx, Admin Parol va Merchant Sozlamalari</h3>
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap:12px">
           <div>
             <label class="label">Plastik karta raqami (Humo / Uzcard)</label>
             <input class="input" id="admCfgCardNum" placeholder="9860 1201 1250 9787" />
@@ -467,7 +511,11 @@
             <input class="input" type="number" id="admCfgDemo" />
           </div>
           <div>
-            <label class="label">Avtomat Merchant rejimi (ixtiyoriy)</label>
+            <label class="label">🔐 Yangi Admin paroli (o'zgartirish uchun)</label>
+            <input class="input" type="password" id="admNewPassword" placeholder="Bo'sh qolsa o'zgarmaydi" />
+          </div>
+          <div>
+            <label class="label">Avtomat Merchant rejimi</label>
             <select class="select" id="admCfgTestMode">
               <option value="false">💳 Faqat Karta o'tkazma (+ tayyor Merchant bo'lsa)</option>
               <option value="true">🧪 Test (Sandbox) tugmalarini ham ko'rsatish</option>
@@ -498,19 +546,15 @@
             <input class="input" id="admSupportTg" placeholder="https://t.me/username" />
           </div>
         </div>
-        <div style="margin-top:12px; font-size:12px; color:var(--muted)">
-          <b>Webhook manzillar:</b>
-          Click Prepare: <code>/api/payments/click/prepare</code> · Click Complete: <code>/api/payments/click/complete</code> · Payme: <code>/api/payments/payme</code>
-        </div>
         <div style="margin-top:14px">
           <button class="btn btn-primary" id="btnSaveAdminSettings">💾 Sozlamalarni saqlash</button>
         </div>
       </div>
 
       <div class="card">
-        <h3 style="font-size:16px; font-weight:800; margin-bottom:6px">🤖 AI Tushuntirishlar (Gemini)</h3>
+        <h3 style="font-size:16px; font-weight:800; margin-bottom:6px">🤖 AI Tushuntirishlar va Vizual Mnemonika (Gemini Vision)</h3>
         <p style="font-size:12.5px; color:var(--muted); margin-bottom:12px">
-          Har savol uchun "nega to'g'ri" va "oson yodlash" matni bir marta yaratilib bazada saqlanadi. Keyin barcha talabaga bepul ko'rinadi.
+          Har savol (va unga biriktirilgan rasm!) uchun "nega to'g'ri", "vizual belgi" va "oson yodlash" matni bir marta yaratilib bazada saqlanadi.
           Faol key'lar: <b id="admAiKeys">0</b> ta.
         </p>
         <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center">
@@ -522,31 +566,28 @@
 
       <div class="card">
         <h3 style="font-size:16px; font-weight:800; margin-bottom:6px">🎟 Chegirma (50% Skidka) va VIP (100%) Promo-kodlar</h3>
-        <p style="font-size:12.5px; color:var(--muted); margin-bottom:12px">
-          Masalan: birinchi <b>15 kishiga 50% chegirma</b> uchun Limit = <code>15</code>, Chegirma = <code>50</code>% qo'ying (100% qo'ysangiz to'lovsiz to'g'ridan-to'g'ri VIP Premium ochadi).
-        </p>
         <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; margin-bottom:14px">
           <div>
             <label class="label">Promo-kod</label>
-            <input class="input" id="admPromoCode" style="max-width:190px" placeholder="START50" />
+            <input class="input" id="admPromoCode" style="max-width:170px" placeholder="START50" />
           </div>
           <div>
             <label class="label">Necha kishiga (Limit)</label>
-            <input class="input" id="admPromoUses" type="number" value="15" min="1" style="max-width:140px" />
+            <input class="input" id="admPromoUses" type="number" value="15" min="1" style="max-width:130px" />
           </div>
           <div>
             <label class="label">Chegirma foizi (%)</label>
-            <input class="input" id="admPromoPct" type="number" value="50" min="1" max="100" style="max-width:140px" />
+            <input class="input" id="admPromoPct" type="number" value="50" min="1" max="100" style="max-width:130px" />
           </div>
           <label style="display:inline-flex; align-items:center; gap:7px; font-size:12.5px; font-weight:700; color:var(--amber); cursor:pointer; padding-bottom:9px">
             <input type="checkbox" id="admPromoFeatured" checked />
-            <span>🔥 Aksiya bannerida ko'rsatish</span>
+            <span>🔥 Bannerda ko'rsatish</span>
           </label>
           <button class="btn btn-green" id="btnCreatePromo" style="margin-bottom:2px">+ Kod yaratish</button>
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Kod</th><th>Chegirma</th><th>Joylar (Band / Limit)</th><th>Aksiya banneri</th><th>Holati</th><th>Amal</th></tr></thead>
+            <thead><tr><th>Kod</th><th>Chegirma</th><th>Joylar</th><th>Banner</th><th>Holati</th><th>Amal</th></tr></thead>
             <tbody id="admPromosTable"></tbody>
           </table>
         </div>
@@ -575,6 +616,26 @@
 
   </main>
 
+  <!-- MOBILE BOTTOM TAB BAR (iPhone Ergonomics) -->
+  <nav class="mobile-bottom-nav" id="mobileBottomNav">
+    <button class="mob-nav-btn active" data-mobnav="library">
+      <span class="mob-ico">📚</span>
+      <span>Bazalar</span>
+    </button>
+    <button class="mob-nav-btn" data-mobnav="upload">
+      <span class="mob-ico">📸</span>
+      <span>Rasm / Baza</span>
+    </button>
+    <button class="mob-nav-btn" data-mobnav="leaderboard">
+      <span class="mob-ico">🏆</span>
+      <span>Reyting</span>
+    </button>
+    <button class="mob-nav-btn" data-mobnav="account" id="btnMobAccount">
+      <span class="mob-ico" id="mobAccIcon">💎</span>
+      <span id="mobAccLabel">Premium</span>
+    </button>
+  </nav>
+
   <!-- ================================================================ -->
   <!-- MODAL 1: AUTH                                                    -->
   <!-- ================================================================ -->
@@ -582,7 +643,7 @@
     <div class="modal-box" style="max-width:420px">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px">
         <h3 style="font-size:18px; font-weight:800" id="authModalTitle">Tizimga kirish</h3>
-        <button class="btn btn-outline" id="btnCloseAuth">✕</button>
+        <button class="btn btn-outline btn-sm" id="btnCloseAuth">✕</button>
       </div>
 
       <div class="tabs" style="width:100%; margin-bottom:14px">
@@ -593,15 +654,15 @@
       <div style="display:flex; flex-direction:column; gap:12px">
         <div id="authNameWrap" class="hidden">
           <label class="label">Ismingiz (Reytingda ko'rinadi)</label>
-          <input class="input" id="inpAuthName" placeholder="Masalan: Sardor Aliyev" />
+          <input class="input" id="inpAuthName" autocomplete="name" placeholder="Masalan: Sardor Aliyev" />
         </div>
         <div>
           <label class="label">Telefon raqam (yoki login)</label>
-          <input class="input" id="inpAuthPhone" placeholder="+998 90 123 45 67" />
+          <input class="input" id="inpAuthPhone" autocomplete="username" placeholder="+998 90 123 45 67" />
         </div>
         <div>
           <label class="label">Parol</label>
-          <input class="input" type="password" id="inpAuthPass" placeholder="••••••" />
+          <input class="input" type="password" id="inpAuthPass" autocomplete="current-password" placeholder="••••••" />
         </div>
         <div id="authErr" class="hidden" style="color:var(--rose); font-size:12.5px; font-weight:600"></div>
         <button class="btn btn-primary btn-lg" id="btnSubmitAuth">Davom etish →</button>
@@ -610,31 +671,38 @@
   </div>
 
   <!-- ================================================================ -->
-  <!-- MODAL 2: UNIVERSAL BAZA UPLOAD & AUTO-TOPIC WIZARD               -->
+  <!-- MODAL 2: UNIVERSAL BAZA & PHOTO-TEST STUDIO WIZARD               -->
   <!-- ================================================================ -->
   <div id="modalUpload" class="modal-backdrop hidden">
-    <div class="modal-box" style="max-width:660px">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px">
-        <h3 style="font-size:18px; font-weight:800">➕ Yangi Test Bazasini Yuklash</h3>
-        <button class="btn btn-outline" id="btnCloseUpload">✕</button>
+    <div class="modal-box" style="max-width:680px">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px">
+        <h3 style="font-size:17.5px; font-weight:800">➕ Yangi Test yoki Rasmli Baza Yaratish</h3>
+        <button class="btn btn-outline btn-sm" id="btnCloseUpload">✕</button>
       </div>
 
-      <div id="upStep1" style="display:flex; flex-direction:column; gap:14px">
-        <div id="dropZone" class="dropzone">
-          <div style="font-size:28px; margin-bottom:6px">📄</div>
-          <div style="font-weight:700; font-size:14px" id="dropZoneLabel">.docx yoki .txt faylni shu yerga tashlang yoki bosing</div>
+      <!-- Source Mode Tabs: Word/Text vs Photo/Screenshot Studio -->
+      <div class="tabs" style="width:100%; margin-bottom:14px" id="uploadSourceTabs">
+        <button class="tab-btn active" style="flex:1" data-upsrc="doc">📄 Word (.docx) / Matn</button>
+        <button class="tab-btn" style="flex:1" data-upsrc="photo">📸 Rasmli Test / Skrinshot</button>
+      </div>
+
+      <!-- TAB A: WORD (.DOCX WITH IMAGES!) OR TEXT -->
+      <div id="upStep1" style="display:flex; flex-direction:column; gap:13px">
+        <label id="dropZone" class="dropzone" for="inpBazaFile">
+          <div style="font-size:28px; margin-bottom:4px">📄🖼</div>
+          <div style="font-weight:700; font-size:14px" id="dropZoneLabel">.docx yoki .txt faylni tanlang (yoki shu yerga tashlang)</div>
           <div style="font-size:12px; color:var(--muted); margin-top:4px">
-            Hemis (++++/====), MyTest (#/+/-), Qalin/Rangli Word (.docx), *A/B/C/D, Javob kalitli testlar
+            Word (.docx) ichidagi <b>rasmlar</b>, formulalar, qalin/rangli javoblar, Hemis (++++/====) va MyTest (#/+/-) avtomatik o'qiladi!
           </div>
-          <input type="file" id="inpBazaFile" accept=".docx,.txt" class="hidden" />
-        </div>
+          <input type="file" id="inpBazaFile" accept=".docx,.txt,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" class="sr-file-input" />
+        </label>
 
         <div>
           <label class="label">Yoki test matnini shu yerga nusxalab tashlang:</label>
           <textarea id="inpRawBaza" class="textarea" rows="4" placeholder="# Savol matni&#10;+ To'g'ri javob&#10;- Xato javob..."></textarea>
         </div>
 
-        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:10px">
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap:10px">
           <div>
             <label class="label">Mavzularga ajratish usuli:</label>
             <select id="selTopicMode" class="select">
@@ -656,17 +724,58 @@
         <button class="btn btn-primary btn-lg" id="btnAnalyzeBaza">🔍 Tahlil qilish va Mavzularga ajratish →</button>
       </div>
 
+      <!-- TAB B: PHOTO / SCREENSHOT VISUAL TEST STUDIO (iPhone Camera & Gallery!) -->
+      <div id="upPhotoStep" class="hidden" style="display:flex; flex-direction:column; gap:13px">
+        <div style="padding:11px 13px; border-radius:12px; background:var(--primary-soft); border:1px solid var(--primary); font-size:12.5px; line-height:1.45">
+          <b>📸 Rasmli testni oson yodlash studiyasi (iPhone & PC):</b><br>
+          1) Galereya yoki kameradan <b>1 yoki bir nechta rasm</b> (anatomiya, EKG, rentgen, gistologiya, sxema yoki test skrinshoti) tanlang.<br>
+          2) <b>✨ AI Vision</b> rasmdan savol-javoblarni o'zi chiqaradi, yoki faqat <b>rasm nomini (to'g'ri javobni)</b> yozsangiz, chalg'ituvchi variantlar avtomatik hosil bo'ladi!
+        </div>
+
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px">
+          <label class="dropzone" style="padding:14px 10px" for="inpPhotoStudioFiles">
+            <div style="font-size:24px">🖼</div>
+            <div style="font-weight:700; font-size:13px; margin-top:3px">Galereyadan tanlash</div>
+            <div style="font-size:11px; color:var(--muted)">1–20 ta rasm / skrinshot</div>
+            <input type="file" id="inpPhotoStudioFiles" accept="image/*" multiple class="sr-file-input" />
+          </label>
+          <label class="dropzone" style="padding:14px 10px" for="inpPhotoCameraFile">
+            <div style="font-size:24px">📷</div>
+            <div style="font-weight:700; font-size:13px; margin-top:3px">Kameraga olish</div>
+            <div style="font-size:11px; color:var(--muted)">Kitob / ekran / slayd</div>
+            <input type="file" id="inpPhotoCameraFile" accept="image/*" capture="environment" class="sr-file-input" />
+          </label>
+        </div>
+
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:space-between">
+          <select id="selVisionMode" class="select" style="width:auto; flex:1; min-width:210px">
+            <option value="auto">✨ AI: Avto aniqlash (Skrinshot yoki O'quv rasmi)</option>
+            <option value="visual">🧠 AI: Rasm bo'yicha savol va vizual eslatma tuzish</option>
+            <option value="ocr">📝 AI: Skrinshotdagi tayyor testlarni ko'chirib olish</option>
+          </select>
+          <button class="btn btn-primary" id="btnRunAiOnDrafts">✨ Tanlangan rasmlarni AI bilan to'ldirish</button>
+        </div>
+
+        <div id="photoDraftsStatus" class="hidden" style="font-size:12.5px; color:var(--amber); font-weight:600"></div>
+
+        <div id="photoDraftsList" style="display:flex; flex-direction:column; gap:10px; max-height:330px; overflow-y:auto"></div>
+
+        <div id="upPhotoErr" class="hidden" style="color:var(--rose); font-size:12.5px; font-weight:600"></div>
+        <button class="btn btn-green btn-lg" id="btnContinuePhotoDeck">Davom etish (Bazani nomlash va saqlash) →</button>
+      </div>
+
+      <!-- STEP 2: REVIEW TOPICS & SAVE DECK -->
       <div id="upStep2" class="hidden" style="display:flex; flex-direction:column; gap:14px">
         <div style="padding:12px 14px; border-radius:12px; background:var(--green-soft); border:1px solid rgba(16,185,129,0.4); font-size:13px" id="upPreviewSummary"></div>
 
-        <div style="display:grid; grid-template-columns: 2fr 1fr; gap:10px">
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:10px">
           <div>
             <label class="label">Baza nomi</label>
-            <input class="input" id="inpDeckTitle" placeholder="Masalan: Farmakologiya yakuniy baza" />
+            <input class="input" id="inpDeckTitle" placeholder="Masalan: Anatomiya rasmli atlas" />
           </div>
           <div>
             <label class="label">Fan / Yo'nalish</label>
-            <input class="input" id="inpDeckSubject" placeholder="Masalan: Farmakologiya" />
+            <input class="input" id="inpDeckSubject" placeholder="Masalan: Anatomiya" />
           </div>
         </div>
 
@@ -678,11 +787,11 @@
         </div>
 
         <div>
-          <label class="label">Aniqlangan mavzular (xohlasangiz nomini tahrirlang):</label>
-          <div id="upTopicsPreviewList" style="display:flex; flex-direction:column; gap:8px; max-height:240px; overflow-y:auto"></div>
+          <label class="label">Aniqlangan mavzular (nomini tahrirlashingiz mumkin):</label>
+          <div id="upTopicsPreviewList" style="display:flex; flex-direction:column; gap:8px; max-height:230px; overflow-y:auto"></div>
         </div>
 
-        <div style="display:flex; justify-content:space-between; gap:10px">
+        <div style="display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap">
           <button class="btn btn-outline" id="btnBackStep1">← Qaytish</button>
           <button class="btn btn-green btn-lg" id="btnSaveDeckFinal">✓ Saqlash va Yodlashni boshlash</button>
         </div>
@@ -697,52 +806,45 @@
     <div class="modal-box" style="max-width:510px">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px">
         <span class="badge badge-amber">💎 BIR MARTALIK TO'LOV</span>
-        <button class="btn btn-outline" id="btnClosePay">✕</button>
+        <button class="btn btn-outline btn-sm" id="btnClosePay">✕</button>
       </div>
 
-      <h3 style="font-size:20px; font-weight:800; margin-bottom:4px">To'liq Premium Kirishni Ochish</h3>
+      <h3 style="font-size:19.5px; font-weight:800; margin-bottom:4px">To'liq Premium Kirishni Ochish</h3>
       <p style="font-size:12.5px; color:var(--muted); margin-bottom:12px">
-        Har oy obuna yo'q! Bir marta to'lab, cheksiz shaxsiy baza yuklash, barcha mavzular, 🏆 Reyting va 50 talik Imtihon simulyatorini oching.
+        Har oy obuna yo'q! Bir marta to'lab, cheksiz matnli va rasmli baza yuklash, AI Vision, 🏆 Reyting va 50 talik Imtihon simulyatorini oching.
       </p>
 
-      <!-- Live Pending / Rejected Receipt Status Banner -->
       <div id="payReqStatusBanner" class="hidden" style="margin-bottom:12px; padding:12px 14px; border-radius:12px; font-size:13px"></div>
 
-      <!-- Featured First-15 50% Discount Callout inside Pay Modal -->
       <div id="modalFeaturedPromoBox" class="hidden" style="margin-bottom:12px; padding:12px 14px; border-radius:13px; background:var(--amber-soft); border:1.5px solid var(--amber); display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap">
         <div style="font-size:12.5px; line-height:1.4" id="modalFeaturedPromoText"></div>
-        <button class="btn btn-amber" style="padding:6px 12px; font-size:12px" id="btnModalQuickApplyPromo">🔥 Qo'llash</button>
+        <button class="btn btn-amber btn-sm" id="btnModalQuickApplyPromo">🔥 Qo'llash</button>
       </div>
 
-      <!-- STEP 1: BANK CARD BOX -->
-      <div style="background:linear-gradient(135deg, rgba(59,130,246,0.18), rgba(16,185,129,0.14)); border:1px solid var(--primary); border-radius:16px; padding:16px; margin-bottom:14px">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
+      <div style="background:linear-gradient(135deg, rgba(59,130,246,0.18), rgba(16,185,129,0.14)); border:1px solid var(--primary); border-radius:16px; padding:15px; margin-bottom:13px">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:6px">
           <span class="badge badge-primary">1-QADAM: KARTAGA O'TKAZING</span>
           <span style="font-size:18px; font-weight:900; color:var(--green)" id="payPriceLabel">24,990 so'm</span>
         </div>
 
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; background:var(--bg); border:1px solid var(--border); border-radius:12px; padding:10px 13px; margin-bottom:8px">
-          <div style="font-size:18px; font-weight:900; letter-spacing:0.04em; font-family:monospace" id="uiCardNumber">9860 1201 1250 9787</div>
-          <button class="btn btn-primary" style="padding:6px 12px; font-size:12px" id="btnCopyCard">📋 Nusxalash</button>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; background:var(--bg); border:1px solid var(--border); border-radius:12px; padding:10px 12px; margin-bottom:8px">
+          <div style="font-size:16.5px; font-weight:900; letter-spacing:0.03em; font-family:monospace" id="uiCardNumber">9860 1201 1250 9787</div>
+          <button class="btn btn-primary btn-sm" id="btnCopyCard">📋 Nusxalash</button>
         </div>
 
         <div style="display:flex; justify-content:space-between; align-items:center; font-size:13px">
           <span style="color:var(--muted)">Karta egasi:</span>
           <b id="uiCardHolder" style="font-size:14px">Zohidjon Tursunov</b>
         </div>
-        <div style="font-size:11.5px; color:var(--muted); margin-top:6px">
-          Click, Payme, Uzum Bank, Paynet yoki istalgan bank ilovasidan yuqoridagi kartaga o'tkazib, chek skrinshotini pastga yuklang:
-        </div>
       </div>
 
-      <!-- STEP 2: UPLOAD RECEIPT SCREENSHOT -->
-      <div style="background:var(--bg); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:14px; display:flex; flex-direction:column; gap:10px">
+      <div style="background:var(--bg); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:13px; display:flex; flex-direction:column; gap:10px">
         <div style="font-size:12.5px; font-weight:800">2-QADAM: TO'LOV CHEKINI (SKRINSHOT) YUBORING</div>
 
-        <label style="display:flex; align-items:center; justify-content:center; gap:8px; border:1.5px dashed var(--border); border-radius:11px; padding:12px; cursor:pointer; background:var(--card)" id="lblReceiptPick">
+        <label style="position:relative; display:flex; align-items:center; justify-content:center; gap:8px; border:1.5px dashed var(--border); border-radius:11px; padding:12px; cursor:pointer; background:var(--card)" id="lblReceiptPick" for="inpReceiptFile">
           <span style="font-size:18px">📷</span>
           <span style="font-size:13px; font-weight:600" id="txtReceiptFile">Chek rasmini (skrinshot) tanlang...</span>
-          <input type="file" id="inpReceiptFile" accept="image/*" class="hidden" />
+          <input type="file" id="inpReceiptFile" accept="image/*" class="sr-file-input" />
         </label>
 
         <img id="imgReceiptPreview" class="hidden" style="max-height:140px; object-fit:contain; border-radius:10px; border:1px solid var(--border)" alt="Chek" />
@@ -752,17 +854,11 @@
         <button class="btn btn-green btn-lg" id="btnSubmitReceipt">✅ To'lov chekini yuborish</button>
       </div>
 
-      <!-- OPTIONAL AUTOMATIC CLICK / PAYME (Shown only when merchant keys are configured) -->
       <div id="autoMerchantsBox" class="hidden" style="display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-bottom:14px">
-        <a id="lnkPayClick" href="#" class="btn btn-primary btn-lg hidden" style="text-decoration:none; background:#0077ff">
-          💳 CLICK Avto
-        </a>
-        <a id="lnkPayPayme" href="#" class="btn btn-primary btn-lg hidden" style="text-decoration:none; background:#14b8a6">
-          💳 Payme Avto
-        </a>
+        <a id="lnkPayClick" href="#" class="btn btn-primary btn-lg hidden" style="text-decoration:none; background:#0077ff">💳 CLICK Avto</a>
+        <a id="lnkPayPayme" href="#" class="btn btn-primary btn-lg hidden" style="text-decoration:none; background:#14b8a6">💳 Payme Avto</a>
       </div>
 
-      <!-- PROMO CODE -->
       <div style="border-top:1px solid var(--border); padding-top:12px">
         <label class="label">Aktivatsiya yoki Promo-kodingiz bormi?</label>
         <div style="display:flex; gap:8px">
@@ -774,14 +870,140 @@
     </div>
   </div>
 
-  <!-- MODAL 4: ADMIN RECEIPT ZOOM PREVIEW -->
-  <div id="modalReceiptZoom" class="modal-backdrop hidden">
-    <div class="modal-box" style="max-width:560px; text-align:center">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px">
-        <h4 style="font-size:15px; font-weight:800" id="zoomReceiptTitle">To'lov cheki</h4>
-        <button class="btn btn-outline" id="btnCloseZoom">✕</button>
+  <!-- ================================================================ -->
+  <!-- MODAL 4: ADD / EDIT CARD + ATTACH IMAGE + AI VISION              -->
+  <!-- ================================================================ -->
+  <div id="modalCardEdit" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width:560px">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px">
+        <h3 style="font-size:17.5px; font-weight:800" id="cardEditTitle">📸 Savol va Rasm qo'shish</h3>
+        <button class="btn btn-outline btn-sm" id="btnCloseCardEdit">✕</button>
       </div>
-      <img id="zoomReceiptImg" style="max-width:100%; max-height:74vh; border-radius:12px; border:1px solid var(--border)" alt="Receipt" />
+
+      <div style="display:flex; flex-direction:column; gap:12px">
+        <!-- Image Picker + AI Auto-Fill -->
+        <div style="background:var(--bg); border:1px solid var(--border); border-radius:13px; padding:12px; display:flex; flex-direction:column; gap:10px">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap">
+            <span style="font-size:12.5px; font-weight:800">🖼 Savol rasmi (ixtiyoriy, lekin rasmli test uchun juda qulay!)</span>
+            <div style="display:flex; gap:6px">
+              <button class="btn btn-primary btn-sm hidden" id="btnCardEditAiFill">✨ Rasmdan AI savol tuzish</button>
+              <button class="btn btn-danger btn-sm hidden" id="btnCardEditRemoveImg">✕ Rasmni olib tashlash</button>
+            </div>
+          </div>
+
+          <div style="display:flex; gap:8px; flex-wrap:wrap">
+            <label class="btn btn-outline" style="flex:1; position:relative" for="inpCardEditImg">
+              <span>🖼 Galereyadan rasm</span>
+              <input type="file" id="inpCardEditImg" accept="image/*" class="sr-file-input" />
+            </label>
+            <label class="btn btn-outline" style="flex:1; position:relative" for="inpCardEditCam">
+              <span>📷 Kameradan olish</span>
+              <input type="file" id="inpCardEditCam" accept="image/*" capture="environment" class="sr-file-input" />
+            </label>
+          </div>
+
+          <div id="cardEditImgPreviewWrap" class="hidden" style="text-align:center">
+            <img id="cardEditImgPreview" style="max-width:100%; max-height:190px; border-radius:10px; border:1px solid var(--border)" alt="Preview" />
+          </div>
+        </div>
+
+        <div id="cardEditTopicWrap">
+          <label class="label">Mavzu (Bo'lim)</label>
+          <select id="selCardEditTopic" class="select"></select>
+        </div>
+
+        <div>
+          <label class="label">Savol matni</label>
+          <textarea id="inpCardEditQ" class="textarea" rows="2" placeholder="Masalan: Ushbu EKG tasvirida qaysi holat ko'rsatilgan?"></textarea>
+        </div>
+
+        <div>
+          <label class="label" style="color:var(--green)">✓ To'g'ri javob(lar) — har birini yangi qatordan yozing</label>
+          <textarea id="inpCardEditC" class="textarea" rows="2" placeholder="To'g'ri javob"></textarea>
+        </div>
+
+        <div>
+          <label class="label" style="color:var(--rose)">− Noto'g'ri (chalg'ituvchi) variantlar — har birini yangi qatordan yozing</label>
+          <textarea id="inpCardEditW" class="textarea" rows="3" placeholder="Noto'g'ri variant 1&#10;Noto'g'ri variant 2&#10;Noto'g'ri variant 3"></textarea>
+        </div>
+
+        <div>
+          <label class="label">Qo'shimcha eslatma (ixtiyoriy)</label>
+          <input id="inpCardEditNote" class="input" placeholder="Masalan: 3-qovurg'a oralig'ida eshitiladi..." />
+        </div>
+
+        <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-top:4px">
+          <button class="btn btn-danger hidden" id="btnDeleteCard">🗑 Savolni o'chirish</button>
+          <div style="display:flex; gap:8px; margin-left:auto">
+            <button class="btn btn-outline" id="btnCancelCardEdit">Bekor qilish</button>
+            <button class="btn btn-green btn-lg" id="btnSaveCardEdit">💾 Saqlash</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================ -->
+  <!-- MODAL 5: IMAGE OCCLUSION EDITOR (DRAW HIDING BOXES ON IPHONE/PC) -->
+  <!-- ================================================================ -->
+  <div id="modalOcclusion" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width:680px; text-align:center">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
+        <h3 style="font-size:17px; font-weight:800">🎭 Rasm qismini yashirish (Image Occlusion)</h3>
+        <button class="btn btn-outline btn-sm" id="btnCloseOcclusion">✕</button>
+      </div>
+      <p style="font-size:12.5px; color:var(--muted); margin-bottom:12px">
+        Rasm ustidagi yozuv, ko'rsatkich yoki javob ustidan <b>barmog'ingiz (yoki sichqoncha) bilan tortib</b> yopuvchi stiker chizing.
+        Savol paytida bu joy yopiq turadi, javobni ochganda ko'rinadi! (Stikerni o'chirish uchun ustiga bosing).
+      </p>
+
+      <div style="overflow:auto; margin-bottom:14px">
+        <div class="occl-editor-stage" id="occlEditorStage">
+          <img id="occlEditorImg" alt="Occlusion" />
+          <div id="occlBoxesLayer"></div>
+        </div>
+      </div>
+
+      <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap">
+        <div style="display:flex; gap:6px">
+          <button class="btn btn-outline btn-sm" id="btnOcclUndo">↺ Oxirgisini o'chirish</button>
+          <button class="btn btn-danger btn-sm" id="btnOcclClear">🗑 Barchasini tozalash</button>
+        </div>
+        <button class="btn btn-green" id="btnOcclSave">💾 Yashirishlarni saqlash</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================ -->
+  <!-- MODAL 6: FULLSCREEN IMAGE ZOOM LIGHTBOX (RECEIPTS & STUDY CARDS) -->
+  <!-- ================================================================ -->
+  <div id="modalReceiptZoom" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width:860px; text-align:center">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px">
+        <h4 style="font-size:14.5px; font-weight:800; text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap" id="zoomReceiptTitle">Rasm</h4>
+        <div style="display:flex; gap:6px; flex-shrink:0">
+          <button class="btn btn-outline btn-sm" id="btnZoomToggleScale">🔍 2x</button>
+          <button class="btn btn-outline btn-sm" id="btnCloseZoom">✕</button>
+        </div>
+      </div>
+      <div style="overflow:auto; max-height:76dvh; border-radius:12px; background:#070b14; border:1px solid var(--border); -webkit-overflow-scrolling:touch">
+        <img id="zoomReceiptImg" style="max-width:100%; height:auto; display:block; margin:0 auto; transition:width 0.18s ease" alt="Zoom" />
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================ -->
+  <!-- MODAL 7: iOS-SAFE CUSTOM CONFIRM / PROMPT DIALOG                 -->
+  <!-- ================================================================ -->
+  <div id="modalDialog" class="modal-backdrop hidden" style="z-index:95">
+    <div class="modal-box" style="max-width:400px">
+      <h4 id="dlgTitle" style="font-size:16.5px; font-weight:800; margin-bottom:8px">Tasdiqlash</h4>
+      <p id="dlgMessage" style="font-size:13.5px; color:var(--muted); margin-bottom:12px"></p>
+      <input id="dlgInput" class="input hidden" style="margin-bottom:14px" />
+      <div style="display:flex; justify-content:flex-end; gap:8px">
+        <button class="btn btn-outline" id="btnDlgCancel">Bekor qilish</button>
+        <button class="btn btn-primary" id="btnDlgOk">Tasdiqlash</button>
+      </div>
     </div>
   </div>
 

@@ -6,6 +6,7 @@
   let authToken = localStorage.getItem(TOKEN_KEY) || "";
   let currentUser = null;
   let appSettings = { platform_name: "AntiUniTest", price_uzs: "24990", free_demo_limit: "15" };
+  let aiVisionEnabled = false;
 
   let publicDecks = [];
   let myDecks = [];
@@ -16,13 +17,13 @@
   let studyMode = "anki";    // anki | quiz | exam | browse
   let studyQueue = [];
   let qIdx = 0;
-  let stepCounter = 0;
   let sessionRight = 0;
   let sessionTotal = 0;
 
   // Anki card state
   let ankiRevealed = false;
   let ankiShowWrong = false;
+  let ankiPeekOcclusion = false;
 
   // Practice Quiz state
   let quizShuffled = [];
@@ -35,16 +36,39 @@
   let examTimerSec = 0;
   let examInterval = null;
 
-  // Upload Wizard state
+  // Upload & Photo Studio Wizard state
+  let uploadSourceTab = "doc"; // doc | photo
   let pendingUploadFile = null; // { name, base64 }
+  let photoDrafts = []; // [{ id, dataUrl, mediaUrl, q, cText, wText, x, aiDone }]
   let previewTopicsPayload = [];
   let previewFormatName = "auto";
+
+  // Card Add / Edit Modal state
+  let editingCardRef = null; // null = add new card to activeDeckData, object = edit existing card
+  let cardEditImageUrl = "";
+  let cardEditPendingDataUrl = "";
+  let cardEditAiExplain = null;
+
+  // Image Occlusion Editor state
+  let occlTargetCard = null;
+  let occlDraftBoxes = [];
 
   // Auth modal mode
   let isRegisterMode = false;
 
+  // Payment & Promo state
+  let pendingReceiptsCount = 0;
+  let pendingReceiptDataUrl = "";
+  let payPollTimer = null;
+  let featuredPromo = null;
+  let appliedPromo = null;
+  let pendingAutoApplyPromoCode = "";
+
+  // Zoom Lightbox state
+  let isLightboxZoomed = false;
+
   // ------------------------------------------------------------------
-  // Utilities
+  // Utilities & iOS Helpers
   // ------------------------------------------------------------------
   function $(id) {
     return document.getElementById(id);
@@ -58,17 +82,246 @@
       .replace(/"/g, "&quot;");
   }
 
+  const INLINE_MEDIA_RE = /\[img:(\/api\/media\/\d+)\]/g;
+
+  function cardHasAnyImage(c) {
+    if (!c) return false;
+    if (c.img || c.has_img) return true;
+    const allOpts = (c.c || []).concat(c.w || []);
+    return allOpts.some(t => typeof t === "string" && t.includes("[img:/api/media/"));
+  }
+
+  function renderRichOptionHTML(raw) {
+    const str = String(raw ?? "");
+    if (!str.includes("[img:/api/media/")) {
+      return `<span>${esc(str)}</span>`;
+    }
+    const imgs = [];
+    const textOnly = str.replace(INLINE_MEDIA_RE, (_, url) => {
+      imgs.push(url);
+      return "";
+    }).trim();
+
+    const imgsHtml = imgs.map(u =>
+      `<img src="${esc(u)}" class="opt-inline-img" data-zoom-src="${esc(u)}" alt="Variant rasmi" loading="lazy" />`
+    ).join("");
+
+    return `<div style="display:flex; flex-direction:column; gap:4px">${imgsHtml}${textOnly ? `<span>${esc(textOnly)}</span>` : ""}</div>`;
+  }
+
+  function stripImgTokens(s) {
+    return String(s ?? "").replace(INLINE_MEDIA_RE, "").trim();
+  }
+
   function fmtUzs(n) {
     const num = Number(n || 0);
     return num.toLocaleString("en-US") + " so'm";
   }
 
+  function nowSec() {
+    return Math.floor(Date.now() / 1000);
+  }
+
+  function isSrsDue(srs) {
+    const d = Number(srs?.due || 0);
+    if (d <= 0) return true;
+    // Legacy small step counter (< 1e8) vs Unix timestamp
+    if (d < 100_000_000) return true;
+    return d <= nowSec();
+  }
+
+  function haptic(type = "light") {
+    try {
+      const tg = window.Telegram && window.Telegram.WebApp;
+      if (tg && tg.HapticFeedback) {
+        if (type === "success" || type === "error" || type === "warning") {
+          tg.HapticFeedback.notificationOccurred(type);
+        } else {
+          tg.HapticFeedback.impactOccurred(type);
+        }
+      }
+    } catch (e) {}
+  }
+
   function showToast(msg) {
     const t = $("toast");
+    if (!t) return;
     t.textContent = msg;
     t.classList.remove("hidden");
     clearTimeout(showToast._tm);
     showToast._tm = setTimeout(() => t.classList.add("hidden"), 3400);
+  }
+
+  // iOS Safari & Telegram WKWebView safe clipboard copy + Share Sheet
+  async function copyTextSafe(text, successMsg = "Nusxalandi!") {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        haptic("light");
+        showToast(successMsg);
+        return true;
+      }
+    } catch (e) {}
+
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-9999px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      if (ok) {
+        haptic("light");
+        showToast(successMsg);
+        return true;
+      }
+    } catch (e) {}
+
+    await uiPrompt("Nusxalash uchun matn:", text, "Yopish");
+    return false;
+  }
+
+  async function shareOrCopyUrl(title, url) {
+    if (navigator.share) {
+      try {
+        await navigator.share({ title, url });
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+    await copyTextSafe(url, "🔗 Baza ulashish ssilkasi nusxalandi!");
+  }
+
+  // iOS WKWebView safe Replacement for window.confirm & window.prompt
+  function openCustomDialog({ title, message, defaultValue = null, okText = "Tasdiqlash" }) {
+    return new Promise(resolve => {
+      const modal = $("modalDialog");
+      const inp = $("dlgInput");
+      $("dlgTitle").textContent = title || "Tasdiqlash";
+      $("dlgMessage").textContent = message || "";
+      $("btnDlgOk").textContent = okText;
+
+      const isPrompt = defaultValue !== null;
+      inp.classList.toggle("hidden", !isPrompt);
+      if (isPrompt) {
+        inp.value = defaultValue;
+      }
+
+      modal.classList.remove("hidden");
+      if (isPrompt) {
+        setTimeout(() => inp.focus(), 40);
+      }
+
+      function cleanup(val) {
+        modal.classList.add("hidden");
+        $("btnDlgOk").removeEventListener("click", onOk);
+        $("btnDlgCancel").removeEventListener("click", onCancel);
+        inp.removeEventListener("keydown", onKey);
+        resolve(val);
+      }
+      function onOk() {
+        cleanup(isPrompt ? inp.value : true);
+      }
+      function onCancel() {
+        cleanup(isPrompt ? null : false);
+      }
+      function onKey(e) {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          onOk();
+        }
+      }
+
+      $("btnDlgOk").addEventListener("click", onOk);
+      $("btnDlgCancel").addEventListener("click", onCancel);
+      inp.addEventListener("keydown", onKey);
+    });
+  }
+
+  function uiConfirm(message, title = "Tasdiqlash") {
+    return openCustomDialog({ title, message, defaultValue: null });
+  }
+
+  function uiPrompt(message, defaultValue = "", okText = "Saqlash") {
+    return openCustomDialog({ title: message, message: "", defaultValue, okText });
+  }
+
+  // iOS-safe memory-efficient image resizer & compressor (handles 12MP–48MP iPhone photos & avoids 16.7MP canvas crash)
+  function compressImageFile(file, maxDim = 1200, quality = 0.82) {
+    return new Promise((resolve, reject) => {
+      if (!file) {
+        reject(new Error("Fayl tanlanmadi"));
+        return;
+      }
+
+      const fallbackReadAsDataURL = () => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("Rasmni o'qib bo'lmadi"));
+        reader.onload = () => resolve(reader.result);
+        reader.readAsDataURL(file);
+      };
+
+      const drawToJpeg = (source, srcW, srcH, cleanupFn) => {
+        try {
+          let w = srcW || 800;
+          let h = srcH || 600;
+          if (w > maxDim || h > maxDim) {
+            if (w >= h) {
+              h = Math.max(1, Math.round((h * maxDim) / w));
+              w = maxDim;
+            } else {
+              w = Math.max(1, Math.round((w * maxDim) / h));
+              h = maxDim;
+            }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(source, 0, 0, w, h);
+          const out = canvas.toDataURL("image/jpeg", quality);
+          if (cleanupFn) cleanupFn();
+          resolve(out);
+        } catch (err) {
+          if (cleanupFn) cleanupFn();
+          fallbackReadAsDataURL();
+        }
+      };
+
+      if (window.URL && URL.createObjectURL) {
+        const objUrl = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => drawToJpeg(img, img.naturalWidth || img.width, img.naturalHeight || img.height, () => URL.revokeObjectURL(objUrl));
+        img.onerror = () => {
+          URL.revokeObjectURL(objUrl);
+          fallbackReadAsDataURL();
+        };
+        img.src = objUrl;
+      } else {
+        fallbackReadAsDataURL();
+      }
+    });
+  }
+
+  function openImageZoom(src, title = "Rasmni kattalashtirish") {
+    if (!src) return;
+    isLightboxZoomed = false;
+    const img = $("zoomReceiptImg");
+    $("zoomReceiptTitle").textContent = title;
+    img.src = src;
+    img.style.maxWidth = "100%";
+    img.style.width = "auto";
+    $("btnZoomToggleScale").textContent = "🔍 2x";
+    $("modalReceiptZoom").classList.remove("hidden");
   }
 
   function shuffle(arr) {
@@ -84,12 +337,12 @@
     const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
     if (authToken) headers["Authorization"] = "Bearer " + authToken;
     const res = await fetch(path, Object.assign({}, opts, { headers }));
-    const data = await res.json().catch(() => ({ ok: false, error: "Javobni o'qishda xatolik" }));
+    const data = await res.json().catch(() => ({ ok: false, error: "Server javobini o'qishda xatolik" }));
     return { status: res.status, data };
   }
 
   // ------------------------------------------------------------------
-  // Theme
+  // Theme & Telegram Mini App Init
   // ------------------------------------------------------------------
   function initTheme() {
     if (localStorage.getItem(THEME_KEY) === "light") {
@@ -97,23 +350,73 @@
     }
     $("btnThemeToggle").addEventListener("click", () => {
       document.documentElement.classList.toggle("light");
-      localStorage.setItem(
-        THEME_KEY,
-        document.documentElement.classList.contains("light") ? "light" : "dark"
-      );
+      const isLight = document.documentElement.classList.contains("light");
+      localStorage.setItem(THEME_KEY, isLight ? "light" : "dark");
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) metaTheme.setAttribute("content", isLight ? "#f1f5f9" : "#0b1120");
     });
+  }
+
+  async function initTelegramMiniApp() {
+    try {
+      const tg = window.Telegram && window.Telegram.WebApp;
+      if (!tg) return;
+      tg.ready();
+      if (typeof tg.expand === "function") tg.expand();
+      if (tg.colorScheme === "light" && !localStorage.getItem(THEME_KEY)) {
+        document.documentElement.classList.add("light");
+      }
+      if (!authToken && tg.initData) {
+        const { data } = await api("/api/auth/telegram", {
+          method: "POST",
+          body: JSON.stringify({ init_data: tg.initData }),
+        });
+        if (data.ok && data.token) {
+          authToken = data.token;
+          localStorage.setItem(TOKEN_KEY, authToken);
+          currentUser = data.user;
+          await syncGuestSrsToServer();
+        }
+      }
+    } catch (e) {}
+  }
+
+  async function syncGuestSrsToServer() {
+    if (!authToken) return;
+    try {
+      const raw = localStorage.getItem(GUEST_SRS_KEY);
+      if (!raw) return;
+      const all = JSON.parse(raw);
+      const items = [];
+      Object.keys(all || {}).forEach(did => {
+        const cardMap = all[did] || {};
+        Object.keys(cardMap).forEach(cid => {
+          const s = cardMap[cid];
+          if (s) {
+            items.push({
+              deck_id: Number(did),
+              card_id: Number(cid),
+              box: s.box ?? -1,
+              starred: Boolean(s.star),
+              errors: s.err || 0,
+              due_step: s.due || 0,
+            });
+          }
+        });
+      });
+      if (items.length) {
+        const { data } = await api("/api/srs/sync", {
+          method: "POST",
+          body: JSON.stringify({ items }),
+        });
+        if (data.ok) localStorage.removeItem(GUEST_SRS_KEY);
+      }
+    } catch (e) {}
   }
 
   // ------------------------------------------------------------------
   // App Initialization & Config
   // ------------------------------------------------------------------
-  let pendingReceiptsCount = 0;
-  let pendingReceiptDataUrl = "";
-  let payPollTimer = null;
-  let featuredPromo = null;
-  let appliedPromo = null;
-  let pendingAutoApplyPromoCode = "";
-
   async function refreshConfigState() {
     const { data } = await api("/api/config");
     if (data.ok) {
@@ -121,6 +424,7 @@
       currentUser = data.user || null;
       pendingReceiptsCount = Number(data.pending_receipts_count || 0);
       featuredPromo = data.featured_promo || null;
+      aiVisionEnabled = Boolean(data.ai_vision_enabled);
       if (!currentUser && authToken) {
         authToken = "";
         localStorage.removeItem(TOKEN_KEY);
@@ -131,6 +435,7 @@
 
   async function bootApp() {
     initTheme();
+    await initTelegramMiniApp();
     await refreshConfigState();
     await Promise.all([loadLibraryDecks(), loadHomeLeaderboard()]);
 
@@ -149,7 +454,7 @@
     const pName = appSettings.platform_name || "AntiUniTest";
     const basePriceNum = Number(appSettings.price_uzs || 24990);
     const priceFmt = fmtUzs(basePriceNum);
-    document.title = `${pName} — Universal Imtihon Bazalari & Anki`;
+    document.title = `${pName} — Imtihon Bazalari & Rasmli Anki`;
     $("uiPlatformName").textContent = pName;
     if (!appliedPromo) {
       $("payPriceLabel").textContent = priceFmt;
@@ -175,8 +480,8 @@
         `🔥 <b>MAXSUS AKSIYA:</b> Birinchi <b>${featuredPromo.max_uses} kishiga ${featuredPromo.discount_percent}% chegirma!</b> ` +
         `<s style="color:var(--muted)">${fmtUzs(featuredPromo.original_price_uzs)}</s> ` +
         `<b style="color:var(--green); font-size:15px">${fmtUzs(featuredPromo.final_price_uzs)}</b> · ` +
-        `Qoldi: <span class="badge badge-amber">${featuredPromo.remaining} / ${featuredPromo.max_uses} ta joy</span> · ` +
-        `Promo-kod: <b><code>${esc(featuredPromo.code)}</code></b>`;
+        `Qoldi: <span class="badge badge-amber">${featuredPromo.remaining} / ${featuredPromo.max_uses} joy</span> · ` +
+        `Kod: <b><code>${esc(featuredPromo.code)}</code></b>`;
       $("btnHeroApplyPromo").textContent = `🔥 ${featuredPromo.discount_percent}% Chegirma bilan olish →`;
     } else {
       $("btnNavUpgrade").textContent = `💎 ${priceFmt} • Ochish`;
@@ -188,14 +493,19 @@
     $("btnNavAdmin").classList.toggle("hidden", !isAdmin);
     if (isAdmin) {
       $("btnNavAdmin").textContent = pendingReceiptsCount > 0
-        ? `🛡 Admin (${pendingReceiptsCount} chek!)`
+        ? `🛡 (${pendingReceiptsCount})`
         : "🛡 Admin";
     }
 
     if (currentUser) {
-      $("btnNavAuth").textContent = `👤 ${currentUser.full_name} (Chiqish)`;
+      const shortName = currentUser.full_name.split(" ")[0];
+      $("btnNavAuth").textContent = `👤 ${shortName}`;
+      $("mobAccIcon").textContent = isPaid ? "💎" : "🔥";
+      $("mobAccLabel").textContent = isPaid ? "Profil" : "Premium";
     } else {
       $("btnNavAuth").textContent = "👤 Kirish";
+      $("mobAccIcon").textContent = "👤";
+      $("mobAccLabel").textContent = "Kirish";
     }
   }
 
@@ -205,6 +515,12 @@
     $("viewLeaderboard").classList.toggle("hidden", viewName !== "leaderboard");
     $("viewStudy").classList.toggle("hidden", viewName !== "study");
     $("viewAdmin").classList.toggle("hidden", viewName !== "admin");
+
+    document.querySelectorAll("[data-mobnav]").forEach(btn => {
+      const nav = btn.getAttribute("data-mobnav");
+      btn.classList.toggle("active", nav === viewName || (viewName === "study" && nav === "library"));
+    });
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   // ------------------------------------------------------------------
@@ -225,7 +541,6 @@
     $("myDecksSection").classList.toggle("hidden", !showMy);
     $("myDecksGrid").innerHTML = myDecks.map(d => renderDeckCardHTML(d, true)).join("");
 
-    // Populate Leaderboard Deck Filter dropdown
     const selLb = $("selLbDeckFilter");
     const prevVal = selLb.value;
     selLb.innerHTML = `<option value="">🌍 Umumiy Reyting (Barcha bazalar)</option>` +
@@ -240,10 +555,11 @@
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
         const id = Number(btn.getAttribute("data-del-deck"));
-        if (!confirm("Ushbu bazani o'chirmoqchimisiz?")) return;
+        const yes = await uiConfirm("Ushbu bazani butunlay o'chirmoqchimisiz?", "Bazani o'chirish");
+        if (!yes) return;
         const { data: res } = await api(`/api/decks/${id}`, { method: "DELETE" });
         if (res.ok) {
-          showToast("Baza o'chirildi.");
+          showToast("🗑 Baza o'chirildi.");
           loadLibraryDecks();
         }
       });
@@ -256,12 +572,18 @@
     const lrn = d.learning_cards || 0;
     const pctM = Math.round((mast / total) * 100);
     const pctL = Math.round((lrn / total) * 100);
+    const imgBadge = d.image_cards > 0
+      ? `<span class="badge badge-sky">🖼 ${d.image_cards} rasmli</span>`
+      : "";
 
     return `
       <div class="deck-card">
         <div>
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px">
-            <span class="badge badge-primary">${esc(d.subject || "Umumiy")}</span>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px; flex-wrap:wrap">
+            <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap">
+              <span class="badge badge-primary">${esc(d.subject || "Umumiy")}</span>
+              ${imgBadge}
+            </div>
             <span class="badge badge-muted">${d.total_topics} mavzu · ${d.total_cards} savol</span>
           </div>
           <h3 style="font-size:15.5px; font-weight:800; line-height:1.35; margin-bottom:6px">${esc(d.title)}</h3>
@@ -290,7 +612,7 @@
   }
 
   // ------------------------------------------------------------------
-  // Leaderboard (Reyting — Kim nechta yodlagani!)
+  // Leaderboard
   // ------------------------------------------------------------------
   function rankMedal(r) {
     if (r === 1) return "🥇 1";
@@ -378,7 +700,6 @@
       callout.innerHTML = `<div style="font-size:13.5px">🚀 Tizimga kirib savollarni yodlashni boshlang — ismingiz avtomatik Reytingga chiqadi!</div>`;
     }
 
-    // Podium Top 3
     const podium = $("lbPodium");
     if (!leaders.length) {
       podium.innerHTML = "";
@@ -390,7 +711,7 @@
       <div class="podium-card podium-${idx + 1}">
         <div style="font-size:28px; margin-bottom:4px">${idx === 0 ? "🥇" : idx === 1 ? "🥈" : "🥉"}</div>
         <div style="font-weight:800; font-size:15.5px">${esc(u.full_name)} ${u.is_paid ? "💎" : ""}</div>
-        <div style="font-size:22px; font-weight:900; color:var(--green); margin:6px 0">${u.mastered} ta yodlangan</div>
+        <div style="font-size:21px; font-weight:900; color:var(--green); margin:6px 0">${u.mastered} ta yodlangan</div>
         <div style="font-size:12px; color:var(--muted)">${u.learning} ta jarayonda · <b>${u.xp} XP</b></div>
       </div>
     `).join("");
@@ -398,7 +719,7 @@
     $("lbFullTableBody").innerHTML = leaders.map(u => `
       <tr style="${u.is_me ? "background:var(--primary-soft); font-weight:700" : ""}">
         <td><b>${rankMedal(u.rank)}</b></td>
-        <td>${esc(u.full_name)} ${u.is_paid ? '<span class="badge badge-amber">💎 Premium</span>' : ""} ${u.is_me ? '<span class="badge badge-primary">Siz</span>' : ""}</td>
+        <td>${esc(u.full_name)} ${u.is_paid ? '<span class="badge badge-amber">💎</span>' : ""} ${u.is_me ? '<span class="badge badge-primary">Siz</span>' : ""}</td>
         <td><span class="badge badge-green" style="font-size:12.5px">✓ ${u.mastered} ta</span></td>
         <td>${u.learning} ta</td>
         <td>${u.decks_studied} ta</td>
@@ -419,13 +740,13 @@
     mountDeckWorkspace(data);
   }
 
-  async function openDeck(deckId) {
+  async function openDeck(deckId, keepTopicId = 0) {
     const { data } = await api(`/api/decks/${deckId}`);
     if (!data.ok) {
       showToast(data.error || "Bazani ochishda xatolik");
       return;
     }
-    mountDeckWorkspace(data);
+    mountDeckWorkspace(data, keepTopicId);
   }
 
   function loadGuestSrsForDeck(deckId, cards) {
@@ -463,25 +784,30 @@
     }
   }
 
-  function mountDeckWorkspace(payload) {
+  function mountDeckWorkspace(payload, keepTopicId = 0) {
     activeDeckData = payload;
     loadGuestSrsForDeck(payload.deck.id, payload.cards);
-    selectedTopicId = 0;
+    selectedTopicId = keepTopicId && payload.topics.some(t => t.id === keepTopicId) ? keepTopicId : 0;
     sessionRight = 0;
     sessionTotal = 0;
 
     $("studyDeckTitle").textContent = payload.deck.title;
     $("studyDeckSubject").textContent = payload.deck.subject || "Umumiy";
-    $("studyDeckMeta").textContent = `${payload.topics.length} ta mavzu · ${payload.cards.length} ta savol · Format: ${payload.deck.source_format}`;
+    const imgMeta = payload.deck.image_cards > 0 ? ` · 🖼 ${payload.deck.image_cards} rasmli` : "";
+    $("studyDeckMeta").textContent = `${payload.topics.length} mavzu · ${payload.cards.length} savol${imgMeta}`;
+
+    $("btnAddCardToDeck").classList.toggle("hidden", !payload.deck.can_edit);
+    $("btnAnkiAddImgEmpty").classList.toggle("hidden", !payload.deck.can_edit);
 
     const showDemo = !payload.has_full_access && payload.locked_count > 0;
     $("demoBanner").classList.toggle("hidden", !showDemo);
     $("demoLimitNum").textContent = payload.demo_limit;
     $("demoLockedNum").textContent = payload.locked_count;
 
+    $("topicsAsideBox").classList.add("mobile-collapsed");
     switchMainView("study");
     renderTopicsSidebar();
-    setStudyMode("anki");
+    setStudyMode(studyMode || "anki");
   }
 
   function getTopicTitle(topicId) {
@@ -496,6 +822,10 @@
     $("topicsCountBadge").textContent = `${topics.length} ta`;
 
     const allMast = cards.filter(c => !c.locked && c.srs.box >= 3).length;
+    $("mobActiveTopicLabel").textContent = selectedTopicId === 0
+      ? `📚 Barcha mavzular (${allMast}/${cards.length})`
+      : `📂 ${getTopicTitle(selectedTopicId)}`;
+
     let html = `
       <button class="topic-item ${selectedTopicId === 0 ? "active" : ""}" data-tid="0">
         <span>📚 Barcha mavzular</span>
@@ -507,13 +837,14 @@
       const tCards = cards.filter(c => c.topic_id === t.id);
       const allLocked = tCards.length > 0 && tCards.every(c => c.locked);
       const tMast = tCards.filter(c => !c.locked && c.srs.box >= 3).length;
+      const hasImgs = tCards.some(c => cardHasAnyImage(c));
       html += `
         <div style="display:flex; gap:4px; align-items:center">
-          <button class="topic-item ${selectedTopicId === t.id ? "active" : ""}" data-tid="${t.id}" style="flex:1">
-            <span style="overflow:hidden; text-overflow:ellipsis">${allLocked ? "🔒 " : ""}${esc(t.title)}</span>
+          <button class="topic-item ${selectedTopicId === t.id ? "active" : ""}" data-tid="${t.id}" style="flex:1; min-width:0">
+            <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${allLocked ? "🔒 " : ""}${hasImgs ? "🖼 " : ""}${esc(t.title)}</span>
             <span class="badge badge-muted">${tMast}/${tCards.length}</span>
           </button>
-          ${deck.can_edit ? `<button class="btn btn-outline" style="padding:7px 8px" data-edit-tid="${t.id}" title="Mavzu nomini o'zgartirish">✎</button>` : ""}
+          ${deck.can_edit ? `<button class="btn btn-outline btn-sm" style="padding:7px 8px" data-edit-tid="${t.id}" title="Mavzu nomini o'zgartirish">✎</button>` : ""}
         </div>
       `;
     });
@@ -524,6 +855,7 @@
     listEl.querySelectorAll("[data-tid]").forEach(btn => {
       btn.addEventListener("click", () => {
         selectedTopicId = Number(btn.getAttribute("data-tid"));
+        $("topicsAsideBox").classList.add("mobile-collapsed");
         renderTopicsSidebar();
         rebuildStudyQueue();
       });
@@ -533,7 +865,7 @@
       btn.addEventListener("click", async () => {
         const tid = Number(btn.getAttribute("data-edit-tid"));
         const tObj = activeDeckData.topics.find(x => x.id === tid);
-        const nextName = prompt("Mavzu nomini tahrirlang:", tObj ? tObj.title : "");
+        const nextName = await uiPrompt("Mavzu nomini tahrirlang:", tObj ? tObj.title : "");
         if (!nextName || !nextName.trim()) return;
         const { data } = await api(`/api/topics/${tid}`, {
           method: "PATCH",
@@ -543,7 +875,7 @@
           tObj.title = nextName.trim();
           renderTopicsSidebar();
           renderStudySubView();
-          showToast("Mavzu nomi yangilandi!");
+          showToast("✓ Mavzu nomi yangilandi!");
         }
       });
     });
@@ -551,9 +883,8 @@
 
   function rebuildStudyQueue() {
     if (!activeDeckData) return;
-    let pool = activeDeckData.cards.filter(c => selectedTopicId === 0 || c.topic_id === selectedTopicId);
+    const pool = activeDeckData.cards.filter(c => selectedTopicId === 0 || c.topic_id === selectedTopicId);
 
-    // If every card in this topic is locked -> show Paywall Card!
     const unlockedPool = pool.filter(c => !c.locked);
     if (pool.length > 0 && unlockedPool.length === 0) {
       studyQueue = [];
@@ -566,7 +897,9 @@
     const qType = $("selStudyQueue").value;
     let working = unlockedPool.slice();
 
-    if (qType === "mistakes") {
+    if (qType === "images") {
+      working = working.filter(c => cardHasAnyImage(c));
+    } else if (qType === "mistakes") {
       working = working.filter(c => c.srs.err > 0 || (c.srs.box >= 0 && c.srs.box < 2));
     } else if (qType === "starred") {
       working = working.filter(c => c.srs.star);
@@ -577,14 +910,14 @@
     if (qType === "srs") {
       working.sort((a, b) => {
         const rank = s => {
-          if (s.box >= 0 && s.box < 3 && s.due <= stepCounter) return 0;
+          if (s.box >= 0 && s.box < 3 && isSrsDue(s)) return 0;
           if (s.box === -1) return 1;
           if (s.box < 3) return 2;
           return 3;
         };
         const ra = rank(a.srs), rb = rank(b.srs);
         if (ra !== rb) return ra - rb;
-        if (a.srs.due !== b.srs.due) return a.srs.due - b.srs.due;
+        if ((a.srs.due || 0) !== (b.srs.due || 0)) return (a.srs.due || 0) - (b.srs.due || 0);
         return a.pos - b.pos;
       });
     } else if (qType === "random") {
@@ -597,6 +930,17 @@
     qIdx = 0;
     updateStudyStatsUI(unlockedPool);
     renderStudySubView();
+  }
+
+  function requeueCardSoon(card, offset = 3) {
+    // Move existing reference forward without creating duplicates
+    const curPos = studyQueue.indexOf(card);
+    if (curPos === -1 || studyQueue.length <= 1) return;
+    studyQueue.splice(curPos, 1);
+    const insertAt = Math.min(studyQueue.length, curPos + offset);
+    studyQueue.splice(insertAt, 0, card);
+    // Because we removed at curPos, qIdx now already points to the next card!
+    qIdx = curPos >= studyQueue.length ? 0 : curPos;
   }
 
   function showLockedPaywallInStudy(isLocked) {
@@ -666,22 +1010,98 @@
   }
 
   // ------------------------------------------------------------------
+  // Visual Stage Renderer (Question Image + Image Occlusion Masks + Zoom)
+  // ------------------------------------------------------------------
+  function renderCardVisualStage(containerId, card, isAnswerRevealed, allowPeekToggle = false) {
+    const wrap = $(containerId);
+    if (!wrap) return;
+    if (!card || !card.img) {
+      wrap.innerHTML = "";
+      wrap.classList.add("hidden");
+      return;
+    }
+
+    wrap.classList.remove("hidden");
+    const occlusions = Array.isArray(card.occlusions) ? card.occlusions : [];
+    const showUncovered = Boolean(isAnswerRevealed || ankiPeekOcclusion);
+
+    const masksHtml = occlusions.map((m, idx) => {
+      const left = (Number(m.x || 0) * 100).toFixed(2) + "%";
+      const top = (Number(m.y || 0) * 100).toFixed(2) + "%";
+      const width = (Number(m.w || 0.1) * 100).toFixed(2) + "%";
+      const height = (Number(m.h || 0.08) * 100).toFixed(2) + "%";
+      const cls = showUncovered ? "revealed" : "covered";
+      const lbl = showUncovered ? "" : `? #${esc(m.label || idx + 1)}`;
+      return `<div class="occl-mask ${cls}" style="left:${left};top:${top};width:${width};height:${height}">${lbl}</div>`;
+    }).join("");
+
+    const controlsHtml = `
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:center">
+        <button class="btn btn-outline btn-sm" data-zoom-stage>🔍 Kattalashtirish</button>
+        ${(allowPeekToggle && occlusions.length > 0) ? `
+          <button class="btn btn-outline btn-sm" data-toggle-peek>
+            ${showUncovered ? "🙈 Stikerni yopish" : `👁 Yashirilgan joyni ochish (${occlusions.length})`}
+          </button>
+        ` : ""}
+      </div>
+    `;
+
+    wrap.innerHTML = `
+      <div class="visual-stage">
+        <img src="${esc(card.img)}" alt="Savol rasmi" data-zoom-img />
+        ${masksHtml}
+      </div>
+      ${controlsHtml}
+    `;
+
+    const openZoomFn = () => openImageZoom(card.img, card.q || "Savol rasmi");
+    const imgEl = wrap.querySelector("[data-zoom-img]");
+    const btnZ = wrap.querySelector("[data-zoom-stage]");
+    if (imgEl) imgEl.addEventListener("click", openZoomFn);
+    if (btnZ) btnZ.addEventListener("click", openZoomFn);
+
+    const peekBtn = wrap.querySelector("[data-toggle-peek]");
+    if (peekBtn) {
+      peekBtn.addEventListener("click", () => {
+        ankiPeekOcclusion = !ankiPeekOcclusion;
+        renderCardVisualStage(containerId, card, isAnswerRevealed, allowPeekToggle);
+      });
+    }
+  }
+
+  // ------------------------------------------------------------------
   // SUB-MODE A: ANKI FLASHCARD
   // ------------------------------------------------------------------
   function renderAnkiCard() {
     const card = currentStudyCard();
-    $("ankiEmptyState").classList.toggle("hidden", Boolean(card));
-    $("ankiActiveBody").classList.toggle("hidden", !card);
-    if (!card) return;
+    const isEmpty = !card;
+    $("ankiEmptyState").classList.toggle("hidden", !isEmpty);
+    $("ankiActiveBody").classList.toggle("hidden", isEmpty);
+    if (isEmpty) {
+      const qType = $("selStudyQueue").value;
+      $("ankiEmptyMsg").textContent = qType === "images"
+        ? "🖼 Ushbu bazada hozircha rasmli savollar yo'q."
+        : "🎉 Tanlangan navbatda savol qolmadi!";
+      return;
+    }
 
     ankiRevealed = false;
     ankiShowWrong = false;
+    ankiPeekOcclusion = false;
+
+    const canEdit = Boolean(activeDeckData && activeDeckData.deck.can_edit);
+    $("btnAnkiEditCard").classList.toggle("hidden", !canEdit);
+    $("btnAnkiOcclude").classList.toggle("hidden", !(canEdit && card.img));
+    if (canEdit && card.img) {
+      const ocCnt = (card.occlusions || []).length;
+      $("btnAnkiOcclude").textContent = ocCnt > 0 ? `🎭 Yashirish (${ocCnt})` : "🎭 Yashirish";
+    }
 
     const showHint = $("chkHintCount").checked;
     $("ankiPosBadge").textContent = `#${card.pos} (${qIdx + 1}/${studyQueue.length})`;
     $("ankiTopicBadge").textContent = getTopicTitle(card.topic_id);
     $("ankiAnsCountBadge").classList.toggle("hidden", !showHint);
-    $("ankiAnsCountBadge").textContent = `${card.c.length} ta to'g'ri javob`;
+    $("ankiAnsCountBadge").textContent = `${card.c.length} ta javob`;
 
     const stMap = {
       "-1": ["🆕 Yangi", "badge-muted"],
@@ -694,14 +1114,16 @@
     $("ankiStateBadge").className = `badge ${stCls}`;
     $("ankiStateBadge").textContent = stTxt;
 
-    $("btnAnkiStar").textContent = card.srs.star ? "⭐ Saqlangan" : "☆ Saqlash";
+    $("btnAnkiStar").textContent = card.srs.star ? "⭐" : "☆";
     $("ankiQText").textContent = card.q;
+
+    renderCardVisualStage("ankiVisualWrap", card, false, true);
 
     $("ankiFrontBtnWrap").classList.remove("hidden");
     $("ankiBackWrap").classList.add("hidden");
 
     $("ankiCorrectBox").innerHTML = card.c.map(a => `
-      <div class="ans-correct"><span style="color:var(--green); font-weight:900">+</span><span>${esc(a)}</span></div>
+      <div class="ans-correct"><span style="color:var(--green); font-weight:900">+</span>${renderRichOptionHTML(a)}</div>
     `).join("");
 
     if (card.n) {
@@ -715,8 +1137,20 @@
     $("ankiExplainBox").innerHTML = card.x ? explainHTML(card.x) : "";
     $("btnAnkiToggleWrong").textContent = `Noto'g'ri variantlarni ko'rish (- ${card.w.length} ta)`;
     $("ankiWrongBox").innerHTML = card.w.map(a => `
-      <div class="ans-wrong"><span style="color:var(--rose); font-weight:900">−</span><span>${esc(a)}</span></div>
+      <div class="ans-wrong"><span style="color:var(--rose); font-weight:900">−</span>${renderRichOptionHTML(a)}</div>
     `).join("");
+
+    bindInlineOptionZooms($("ankiBackWrap"));
+  }
+
+  function bindInlineOptionZooms(rootEl) {
+    if (!rootEl) return;
+    rootEl.querySelectorAll("[data-zoom-src]").forEach(img => {
+      img.addEventListener("click", e => {
+        e.stopPropagation();
+        openImageZoom(img.getAttribute("data-zoom-src"), "Variant rasmi");
+      });
+    });
   }
 
   function explainHTML(x) {
@@ -725,6 +1159,7 @@
       <div style="border:1px solid var(--primary); background:var(--primary-soft); border-radius:12px; padding:13px 15px; font-size:13.5px; display:flex; flex-direction:column; gap:9px">
         <div style="font-size:11.5px; font-weight:800; color:var(--primary)">💡 NIMA UCHUN VA OSON YODLASH LOGIKASI</div>
         <div><b>Nega aynan shu javob:</b> ${esc(x.why)}</div>
+        ${x.visual_tip ? `<div style="padding:9px 11px; border-radius:9px; background:var(--sky-soft); border:1px solid rgba(14,165,233,0.45)"><b>👁 Rasmga qarab 2 soniyada tanish siri:</b> ${esc(x.visual_tip)}</div>` : ""}
         ${x.mnemonic ? `<div style="padding:9px 11px; border-radius:9px; background:var(--green-soft); border:1px solid rgba(16,185,129,0.4)"><b>🧠 Oson yodlash (Assotsiatsiya):</b> ${esc(x.mnemonic)}</div>` : ""}
         ${wrongList ? `<div style="color:var(--muted); font-size:12.5px"><b>Chalg'ituvchi variantlar nega xato:</b><ul style="margin:5px 0 0 18px">${wrongList}</ul></div>` : ""}
       </div>`;
@@ -733,13 +1168,13 @@
   async function requestCardExplanation(boxId, card) {
     const box = $(boxId);
     if (!box || !card) return;
-    box.innerHTML = `<div style="padding:11px 14px; border-radius:11px; border:1px dashed var(--primary); background:var(--primary-soft); font-size:12.5px">⏳ AI ushbu savol uchun yodlash logikasini tayyorlamoqda...</div>`;
+    box.innerHTML = `<div style="padding:11px 14px; border-radius:11px; border:1px dashed var(--primary); background:var(--primary-soft); font-size:12.5px">⏳ AI ${card.img ? "rasm va savolni" : "savolni"} tahlil qilib yodlash logikasini tayyorlamoqda...</div>`;
     const { data } = await api("/api/cards/explain", { method: "POST", body: JSON.stringify({ card_id: card.id }) });
     if (data.ok && data.x) {
       card.x = data.x;
       if (currentStudyCard() === card) box.innerHTML = explainHTML(card.x);
     } else {
-      box.innerHTML = `<button class="btn btn-outline" data-explain-retry>💡 Yodlash logikasini yuklash</button>`;
+      box.innerHTML = `<button class="btn btn-outline btn-sm" data-explain-retry>💡 Yodlash logikasini yuklash</button>`;
       const rb = box.querySelector("[data-explain-retry]");
       if (rb) rb.addEventListener("click", () => requestCardExplanation(boxId, card));
     }
@@ -751,69 +1186,89 @@
     if (!card) { box.innerHTML = ""; return; }
     if (card.x) { box.innerHTML = explainHTML(card.x); return; }
     if (!currentUser) {
-      box.innerHTML = `<div style="font-size:12.5px; color:var(--muted)">💡 Tushuntirish va oson yodlash logikasini ko'rish uchun tizimga kiring.</div>`;
+      box.innerHTML = `<div style="font-size:12.5px; color:var(--muted)">💡 AI tushuntirish va vizual yodlash sirini ko'rish uchun tizimga kiring.</div>`;
       return;
     }
     if (autoFetch) {
       requestCardExplanation(boxId, card);
       return;
     }
-    box.innerHTML = `<button class="btn btn-outline" data-explain-btn>💡 Nega shunday? Oson yodlash</button>`;
+    box.innerHTML = `<button class="btn btn-outline btn-sm" data-explain-btn>💡 Nega shunday? Oson yodlash</button>`;
     box.querySelector("[data-explain-btn]").addEventListener("click", () => requestCardExplanation(boxId, card));
   }
 
   function revealAnkiCard() {
     if (ankiRevealed) return;
     ankiRevealed = true;
+    haptic("light");
     $("ankiFrontBtnWrap").classList.add("hidden");
     $("ankiBackWrap").classList.remove("hidden");
+    renderCardVisualStage("ankiVisualWrap", currentStudyCard(), true, true);
     renderExplainBox("ankiExplainBox", currentStudyCard(), true);
   }
 
   function gradeAnkiCard(grade) {
     const card = currentStudyCard();
     if (!card) return;
-    stepCounter++;
     sessionTotal++;
+    const now = nowSec();
+    let requeued = false;
 
     if (grade === 0) {
+      haptic("warning");
       card.srs.box = 0;
       card.srs.err = (card.srs.err || 0) + 1;
-      card.srs.due = stepCounter + 3;
-      const target = Math.min(studyQueue.length, qIdx + 4);
-      studyQueue.splice(target, 0, card);
+      card.srs.due = now + 90; // review again in 1.5 min
+      saveCardSrs(card);
+      requeueCardSoon(card, 3);
+      requeued = true;
     } else if (grade === 1) {
+      haptic("light");
       card.srs.box = 1;
-      card.srs.due = stepCounter + 6;
+      card.srs.due = now + 600; // 10 min
       sessionRight++;
+      saveCardSrs(card);
     } else if (grade === 2) {
+      haptic("success");
       card.srs.box = Math.min(3, Math.max(1, card.srs.box) + 1);
-      card.srs.due = stepCounter + (card.srs.box >= 3 ? 30 : 12);
+      card.srs.due = now + (card.srs.box >= 3 ? 86400 : 3600);
       sessionRight++;
+      saveCardSrs(card);
     } else {
+      haptic("success");
       card.srs.box = 3;
       card.srs.err = 0;
-      card.srs.due = stepCounter + 50;
+      card.srs.due = now + 3 * 86400;
       sessionRight++;
+      saveCardSrs(card);
     }
 
-    saveCardSrs(card);
     renderTopicsSidebar();
     updateStudyStatsUI();
 
-    qIdx++;
+    if (!requeued) {
+      qIdx++;
+    }
     if (qIdx >= studyQueue.length) rebuildStudyQueue();
     else renderAnkiCard();
   }
 
   // ------------------------------------------------------------------
-  // SUB-MODE B: PRACTICE QUIZ (SHUFFLED)
+  // SUB-MODE B: PRACTICE QUIZ (SHUFFLED + VISUAL STAGE)
   // ------------------------------------------------------------------
   function renderPracticeQuiz() {
     const card = currentStudyCard();
+    const canEdit = Boolean(activeDeckData && activeDeckData.deck.can_edit);
+    $("btnQuizEditCard").classList.toggle("hidden", !(canEdit && card));
+
     if (!card) {
+      $("quizVisualWrap").classList.add("hidden");
       $("quizQText").textContent = "Tanlangan filtr bo'yicha savollar qolmadi.";
       $("quizOptsList").innerHTML = "";
+      $("quizFeedbackBox").classList.add("hidden");
+      $("quizExplainBox").innerHTML = "";
+      $("btnQuizCheck").classList.add("hidden");
+      $("btnQuizNext").classList.add("hidden");
       return;
     }
 
@@ -826,8 +1281,9 @@
     $("quizHintBadge").textContent = showHint
       ? `${card.c.length} ta to'g'ri javobni belgilang`
       : "Barcha to'g'ri javoblarni belgilang";
-    $("btnQuizStar").textContent = card.srs.star ? "⭐ Saqlangan" : "☆ Saqlash";
+    $("btnQuizStar").textContent = card.srs.star ? "⭐" : "☆ Saqlash";
 
+    renderCardVisualStage("quizVisualWrap", card, false, false);
     $("quizQText").textContent = card.q;
     $("quizFeedbackBox").classList.add("hidden");
     $("quizExplainBox").innerHTML = "";
@@ -859,26 +1315,28 @@
         if (opt.ok && picked) {
           cls = "right-picked";
           keyLabel = "+";
-          statusRight = `<span style="margin-left:auto; font-size:12px; color:var(--green)">To'g'ri ✓</span>`;
+          statusRight = `<span style="margin-left:auto; font-size:12px; color:var(--green); flex-shrink:0">To'g'ri ✓</span>`;
         } else if (opt.ok && !picked) {
           cls = "right-missed";
           keyLabel = "+";
-          statusRight = `<span style="margin-left:auto; font-size:12px; color:var(--amber)">Qolib ketdi!</span>`;
+          statusRight = `<span style="margin-left:auto; font-size:12px; color:var(--amber); flex-shrink:0">Qolib ketdi!</span>`;
         } else if (!opt.ok && picked) {
           cls = "wrong-picked";
           keyLabel = "−";
-          statusRight = `<span style="margin-left:auto; font-size:12px; color:var(--rose)">Xato ✕</span>`;
+          statusRight = `<span style="margin-left:auto; font-size:12px; color:var(--rose); flex-shrink:0">Xato ✕</span>`;
         }
       }
 
       return `
         <button class="quiz-option ${cls}" data-qopt="${idx}">
           <span class="opt-key">${keyLabel}</span>
-          <span>${esc(opt.text)}</span>
+          ${renderRichOptionHTML(opt.text)}
           ${statusRight}
         </button>
       `;
     }).join("");
+
+    bindInlineOptionZooms($("quizOptsList"));
 
     $("quizOptsList").querySelectorAll("[data-qopt]").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -900,7 +1358,6 @@
     if (quizChecked || !currentStudyCard() || quizPicked.size === 0) return;
     quizChecked = true;
     const card = currentStudyCard();
-    stepCounter++;
     sessionTotal++;
 
     const perfect = quizShuffled.every((opt, idx) => opt.ok === quizPicked.has(idx));
@@ -908,24 +1365,26 @@
     fb.classList.remove("hidden");
 
     if (perfect) {
+      haptic("success");
       sessionRight++;
       card.srs.box = Math.min(3, card.srs.box < 0 ? 1 : card.srs.box + 1);
-      card.srs.due = stepCounter + 20;
+      card.srs.due = nowSec() + 3600;
       fb.style.background = "var(--green-soft)";
       fb.style.border = "1px solid var(--green)";
       fb.innerHTML = `<b style="color:var(--green)">✓ 100% To'g'ri! (+XP Reytingga qo'shildi)</b>`;
+      saveCardSrs(card);
     } else {
+      haptic("error");
       card.srs.box = 0;
       card.srs.err = (card.srs.err || 0) + 1;
-      card.srs.due = stepCounter + 3;
-      const target = Math.min(studyQueue.length, qIdx + 4);
-      studyQueue.splice(target, 0, card);
+      card.srs.due = nowSec() + 90;
       fb.style.background = "var(--rose-soft)";
       fb.style.border = "1px solid var(--rose)";
-      fb.innerHTML = `<b style="color:var(--rose)">✕ Xato — savol Qiyin/Xatolar ro'yxatiga tushdi va qayta so'raladi.</b>`;
+      fb.innerHTML = `<b style="color:var(--rose)">✕ Xato — savol Qiyin/Xatolar navbatiga tushdi.</b>`;
+      saveCardSrs(card);
     }
 
-    saveCardSrs(card);
+    renderCardVisualStage("quizVisualWrap", card, true, false);
     renderTopicsSidebar();
     updateStudyStatsUI();
     drawPracticeQuizOptions();
@@ -936,7 +1395,7 @@
   }
 
   // ------------------------------------------------------------------
-  // SUB-MODE C: TIMED EXAM SIMULATOR (15 / 25 / 50)
+  // SUB-MODE C: TIMED EXAM SIMULATOR
   // ------------------------------------------------------------------
   function renderExamSetup() {
     clearInterval(examInterval);
@@ -988,16 +1447,19 @@
   function drawExamQuestion() {
     const item = examQuestions[examPos];
     if (!item) return;
-    $("examProgressBadge").textContent = `Savol: ${examPos + 1} / ${examQuestions.length} (${item.card.c.length} ta to'g'ri javob)`;
+    $("examProgressBadge").textContent = `Savol: ${examPos + 1} / ${examQuestions.length} (${item.card.c.length} ta javob)`;
+    renderCardVisualStage("examVisualWrap", item.card, false, false);
     $("examQText").textContent = item.card.q;
 
     const single = item.card.c.length === 1;
     $("examOptsList").innerHTML = item.opts.map((o, idx) => `
       <button class="quiz-option ${item.picked.has(idx) ? "picked" : ""}" data-eopt="${idx}">
         <span class="opt-key">${item.picked.has(idx) ? "✓" : idx + 1}</span>
-        <span>${esc(o.text)}</span>
+        ${renderRichOptionHTML(o.text)}
       </button>
     `).join("");
+
+    bindInlineOptionZooms($("examOptsList"));
 
     $("examOptsList").querySelectorAll("[data-eopt]").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -1033,7 +1495,7 @@
 
     const total = Math.max(1, examQuestions.length);
     const pct = Math.round((correctCount / total) * 100);
-    const grade = pct >= 86 ? "5 (A'lo)" : pct >= 71 ? "4 (Yaxshi)" : pct >= 56 ? "3 (Qoniqarli)" : "2 (Yiqildi)";
+    const grade = pct >= 86 ? "5 (A'lo)" : pct >= 71 ? "4 (Yaxshi)" : pct >= 56 ? "3 (Qoniqarli)" : "2 (Qayta topshiring)";
 
     $("examActiveView").classList.add("hidden");
     const resEl = $("examResultView");
@@ -1048,12 +1510,14 @@
       ${mistakes.length ? `<h4 style="font-size:15px; font-weight:800">Xato qilingan savollar tahlili (${mistakes.length} ta):</h4>` : ""}
       ${mistakes.map(m => `
         <div style="padding:14px; border-radius:12px; background:var(--bg); border:1px solid var(--border)">
+          ${m.item.card.img ? `<img src="${esc(m.item.card.img)}" data-zoom-src="${esc(m.item.card.img)}" class="opt-inline-img" style="max-height:150px; margin-bottom:8px" alt="Rasm" />` : ""}
           <div style="font-weight:700; margin-bottom:6px">#${m.num}. ${esc(m.item.card.q)}</div>
-          ${m.item.card.c.map(a => `<div style="font-size:13px; color:var(--green); font-weight:600">+ ${esc(a)}</div>`).join("")}
-          ${m.item.card.x ? `<div style="margin-top:8px; font-size:12.5px; color:var(--muted)"><b>🧠 Yodlash:</b> ${esc(m.item.card.x.mnemonic || m.item.card.x.why)}</div>` : ""}
+          ${m.item.card.c.map(a => `<div style="font-size:13px; color:var(--green); font-weight:600; display:flex; gap:6px"><span>+</span>${renderRichOptionHTML(a)}</div>`).join("")}
+          ${m.item.card.x ? `<div style="margin-top:8px; font-size:12.5px; color:var(--muted)"><b>🧠 Yodlash:</b> ${esc(m.item.card.x.visual_tip || m.item.card.x.mnemonic || m.item.card.x.why)}</div>` : ""}
         </div>
       `).join("")}
     `;
+    bindInlineOptionZooms(resEl);
     const retryBtn = $("btnRetryExam");
     if (retryBtn) retryBtn.addEventListener("click", renderExamSetup);
     updateStudyStatsUI();
@@ -1065,9 +1529,15 @@
   function renderStudyBrowse() {
     if (!activeDeckData) return;
     const q = $("inpStudySearch").value.trim().toLowerCase();
+    const onlyImg = $("chkStudyOnlyImg").checked;
     const showWrong = $("chkStudyShowWrong").checked;
+    const canEdit = Boolean(activeDeckData.deck.can_edit);
+
     let list = activeDeckData.cards.filter(c => !c.locked && (selectedTopicId === 0 || c.topic_id === selectedTopicId));
 
+    if (onlyImg) {
+      list = list.filter(c => cardHasAnyImage(c));
+    }
     if (q) {
       list = list.filter(c =>
         c.q.toLowerCase().includes(q) ||
@@ -1076,35 +1546,69 @@
       );
     }
 
-    $("studyBrowseList").innerHTML = list.map(c => `
+    const box = $("studyBrowseList");
+    box.innerHTML = list.map(c => `
       <div style="padding:14px; border-radius:12px; background:var(--bg); border:1px solid var(--border)">
-        <div style="display:flex; justify-content:space-between; margin-bottom:6px">
-          <span class="badge badge-muted">#${c.pos} · ${esc(getTopicTitle(c.topic_id))}</span>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap">
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap">
+            <span class="badge badge-muted">#${c.pos} · ${esc(getTopicTitle(c.topic_id))}</span>
+            ${c.img ? '<span class="badge badge-sky">🖼 Rasmli</span>' : ""}
+            ${(c.occlusions && c.occlusions.length) ? `<span class="badge badge-amber">🎭 ${c.occlusions.length} stiker</span>` : ""}
+          </div>
+          ${canEdit ? `<button class="btn btn-outline btn-sm" data-browse-edit="${c.id}">✎ Tahrirlash / Rasm</button>` : ""}
         </div>
+        ${c.img ? `<img src="${esc(c.img)}" data-zoom-src="${esc(c.img)}" class="opt-inline-img" style="max-width:260px; max-height:170px; margin-bottom:8px" loading="lazy" alt="Savol rasmi" />` : ""}
         <div style="font-weight:700; font-size:14.5px; margin-bottom:8px">${esc(c.q)}</div>
-        ${c.c.map(a => `<div style="font-size:13px; color:var(--green); font-weight:600">+ ${esc(a)}</div>`).join("")}
-        ${showWrong ? c.w.map(a => `<div style="font-size:12.5px; color:var(--muted)">− ${esc(a)}</div>`).join("") : ""}
-        ${c.x ? `<div style="margin-top:8px; padding:8px 11px; border-radius:9px; background:var(--primary-soft); font-size:12.5px"><b>💡 Nega:</b> ${esc(c.x.why)}${c.x.mnemonic ? `<br><b>🧠 Oson yodlash:</b> ${esc(c.x.mnemonic)}` : ""}</div>` : ""}
+        ${c.c.map(a => `<div style="font-size:13px; color:var(--green); font-weight:600; display:flex; gap:6px; margin-bottom:3px"><span>+</span>${renderRichOptionHTML(a)}</div>`).join("")}
+        ${showWrong ? c.w.map(a => `<div style="font-size:12.5px; color:var(--muted); display:flex; gap:6px; margin-top:2px"><span>−</span>${renderRichOptionHTML(a)}</div>`).join("") : ""}
+        ${c.x ? `<div style="margin-top:8px; padding:8px 11px; border-radius:9px; background:var(--primary-soft); font-size:12.5px"><b>💡 Nega:</b> ${esc(c.x.why)}${c.x.visual_tip ? `<br><b>👁 Vizual belgi:</b> ${esc(c.x.visual_tip)}` : ""}${c.x.mnemonic ? `<br><b>🧠 Oson yodlash:</b> ${esc(c.x.mnemonic)}` : ""}</div>` : ""}
       </div>
-    `).join("") || `<div style="color:var(--muted); font-size:13px">Hech narsa topilmadi.</div>`;
+    `).join("") || `<div style="color:var(--muted); font-size:13px; padding:12px">Hech narsa topilmadi.</div>`;
+
+    bindInlineOptionZooms(box);
+    box.querySelectorAll("[data-browse-edit]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const cid = Number(btn.getAttribute("data-browse-edit"));
+        const found = activeDeckData.cards.find(x => x.id === cid);
+        if (found) openCardEditModal(found);
+      });
+    });
   }
 
   // ------------------------------------------------------------------
-  // Universal Baza Upload Wizard
+  // Universal Baza & Photo-Test Studio Upload Wizard
   // ------------------------------------------------------------------
-  function openUploadModal() {
+  function setUploadSourceTab(tab) {
+    uploadSourceTab = tab;
+    document.querySelectorAll("[data-upsrc]").forEach(b => {
+      b.classList.toggle("active", b.getAttribute("data-upsrc") === tab);
+    });
+    $("upStep2").classList.add("hidden");
+    $("upStep1").classList.toggle("hidden", tab !== "doc");
+    $("upPhotoStep").classList.toggle("hidden", tab !== "photo");
+  }
+
+  function openUploadModal(initialTab = "doc") {
     if (!currentUser) {
       openAuthModal(true);
-      showToast("Baza yuklash uchun ism va telefoningiz bilan 3 soniyada ro'yxatdan o'ting!");
+      showToast("Baza yoki rasm yuklash uchun 3 soniyada ro'yxatdan o'ting!");
       return;
     }
     pendingUploadFile = null;
+    photoDrafts = [];
     $("inpBazaFile").value = "";
     $("inpRawBaza").value = "";
-    $("dropZoneLabel").textContent = ".docx yoki .txt faylni shu yerga tashlang yoki bosing";
+    $("inpPhotoStudioFiles").value = "";
+    $("inpPhotoCameraFile").value = "";
+    $("inpDeckTitle").value = "";
+    $("inpDeckSubject").value = "";
+    $("dropZoneLabel").textContent = ".docx yoki .txt faylni tanlang (yoki shu yerga tashlang)";
     $("upErr1").classList.add("hidden");
-    $("upStep1").classList.remove("hidden");
-    $("upStep2").classList.add("hidden");
+    $("upPhotoErr").classList.add("hidden");
+    $("photoDraftsStatus").classList.add("hidden");
+    $("uploadSourceTabs").classList.remove("hidden");
+    renderPhotoDraftsList();
+    setUploadSourceTab(initialTab);
     $("modalUpload").classList.remove("hidden");
   }
 
@@ -1119,6 +1623,241 @@
       }
     };
     reader.readAsDataURL(file);
+  }
+
+  async function addPhotoFilesToStudio(fileList) {
+    const files = Array.from(fileList || []).slice(0, 20);
+    if (!files.length) return;
+    $("upPhotoErr").classList.add("hidden");
+    const st = $("photoDraftsStatus");
+    st.classList.remove("hidden");
+
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      st.textContent = `⏳ Rasm tayyorlanmoqda (${i + 1}/${files.length}): ${f.name}...`;
+      try {
+        const dataUrl = await compressImageFile(f, 1200, 0.82);
+        const cleanName = (f.name || "").replace(/\.[a-z0-9]+$/i, "").replace(/[_-]+/g, " ").trim();
+        const guessAns = (cleanName && !/^(img|image|photo|dsc|screenshot|screen|rasm|whatsapp)/i.test(cleanName))
+          ? cleanName
+          : "";
+        photoDrafts.push({
+          id: "pd_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+          dataUrl,
+          mediaUrl: "",
+          q: "Rasmda nima tasvirlangan?",
+          cText: guessAns,
+          wText: "",
+          x: null,
+          aiDone: false,
+        });
+      } catch (e) {}
+    }
+
+    st.textContent = `✓ ${photoDrafts.length} ta rasm tayyor! Javob nomini yozing yoki '✨ AI bilan to'ldirish' tugmasini bosing.`;
+    renderPhotoDraftsList();
+  }
+
+  function syncPhotoDraftInputsFromDOM() {
+    $("photoDraftsList").querySelectorAll("[data-pd-id]").forEach(row => {
+      const id = row.getAttribute("data-pd-id");
+      const d = photoDrafts.find(x => x.id === id);
+      if (!d) return;
+      const qInp = row.querySelector("[data-pd-q]");
+      const cInp = row.querySelector("[data-pd-c]");
+      const wInp = row.querySelector("[data-pd-w]");
+      if (qInp) d.q = qInp.value;
+      if (cInp) d.cText = cInp.value;
+      if (wInp) d.wText = wInp.value;
+    });
+  }
+
+  function renderPhotoDraftsList() {
+    const box = $("photoDraftsList");
+    if (!photoDrafts.length) {
+      box.innerHTML = `<div style="text-align:center; color:var(--muted); font-size:12.5px; padding:16px; border:1px dashed var(--border); border-radius:12px">
+        Hali rasm tanlanmadi. Tepadan galereya yoki kamerani bosing (yoki skrinshotni Paste / Ctrl+V qiling).
+      </div>`;
+      return;
+    }
+
+    box.innerHTML = photoDrafts.map((d, idx) => `
+      <div class="visual-draft-card" data-pd-id="${d.id}">
+        <div style="display:flex; flex-direction:column; gap:6px; align-items:center">
+          <img src="${esc(d.mediaUrl || d.dataUrl)}" class="visual-draft-thumb" data-pd-zoom="${d.id}" alt="Draft" />
+          <span class="badge ${d.aiDone ? "badge-green" : "badge-muted"}">${d.aiDone ? "✨ AI tayyor" : `#${idx + 1}`}</span>
+          <button class="btn btn-danger btn-sm" style="width:100%; padding:3px 6px" data-pd-del="${d.id}">✕</button>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:7px; min-width:0">
+          <input class="input" data-pd-q value="${esc(d.q)}" placeholder="Savol (masalan: Rasmda nima ko'rsatilgan?)" />
+          <input class="input" style="border-color:rgba(16,185,129,0.55)" data-pd-c value="${esc(d.cText)}" placeholder="✓ To'g'ri javob / Rasm nomi (majburiy)" />
+          <textarea class="textarea" rows="2" data-pd-w placeholder="− Noto'g'ri variantlar (har qatorda 1 tadan; bo'sh qoldirsangiz boshqa rasmlar javobidan avto-olinadi!)">${esc(d.wText)}</textarea>
+        </div>
+      </div>
+    `).join("");
+
+    box.querySelectorAll("[data-pd-del]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        syncPhotoDraftInputsFromDOM();
+        const id = btn.getAttribute("data-pd-del");
+        photoDrafts = photoDrafts.filter(x => x.id !== id);
+        renderPhotoDraftsList();
+      });
+    });
+    box.querySelectorAll("[data-pd-zoom]").forEach(img => {
+      img.addEventListener("click", () => {
+        const id = img.getAttribute("data-pd-zoom");
+        const found = photoDrafts.find(x => x.id === id);
+        if (found) openImageZoom(found.mediaUrl || found.dataUrl, `Rasm #${id}`);
+      });
+    });
+  }
+
+  async function runAiVisionOnPhotoDrafts() {
+    syncPhotoDraftInputsFromDOM();
+    if (!photoDrafts.length) {
+      showToast("📸 Avval kamida 1 ta rasm yoki skrinshot tanlang!");
+      return;
+    }
+
+    const btn = $("btnRunAiOnDrafts");
+    const st = $("photoDraftsStatus");
+    const mode = $("selVisionMode").value;
+    btn.disabled = true;
+    btn.textContent = "⏳ AI tahlil qilmoqda...";
+    st.classList.remove("hidden");
+
+    const updatedList = [];
+    for (let i = 0; i < photoDrafts.length; i++) {
+      const d = photoDrafts[i];
+      if (d.aiDone && d.cText.trim()) {
+        updatedList.push(d);
+        continue;
+      }
+      st.textContent = `🤖 AI Vision rasmni o'qimoqda (${i + 1} / ${photoDrafts.length})...`;
+      const { data } = await api("/api/baza/vision-parse", {
+        method: "POST",
+        body: JSON.stringify({
+          data_url: d.dataUrl,
+          mode,
+          hint: d.cText.trim(),
+        }),
+      });
+
+      if (data.ok && Array.isArray(data.cards) && data.cards.length > 0) {
+        data.cards.forEach((cObj, cIdx) => {
+          updatedList.push({
+            id: cIdx === 0 ? d.id : d.id + "_" + cIdx,
+            dataUrl: d.dataUrl,
+            mediaUrl: cObj.img || (data.media ? data.media.url : ""),
+            attachImg: Boolean(cObj.img),
+            q: cObj.q || "Rasmda nima tasvirlangan?",
+            cText: (cObj.c || []).join(" | "),
+            wText: (cObj.w || []).join("\n"),
+            x: cObj.x || null,
+            aiDone: Boolean(data.ai_used),
+          });
+        });
+      } else {
+        if (data.media && data.media.url) d.mediaUrl = data.media.url;
+        updatedList.push(d);
+        if (data.error) showToast(data.error);
+      }
+    }
+
+    photoDrafts = updatedList;
+    renderPhotoDraftsList();
+    st.textContent = `✅ AI tahlili yakunlandi! Jami ${photoDrafts.length} ta tayyor savol. Tekshirib 'Davom etish' ni bosing.`;
+    btn.disabled = false;
+    btn.textContent = "✨ Tanlangan rasmlarni AI bilan to'ldirish";
+  }
+
+  async function finalizePhotoStudioToStep2() {
+    syncPhotoDraftInputsFromDOM();
+    const errEl = $("upPhotoErr");
+    errEl.classList.add("hidden");
+
+    if (!photoDrafts.length) {
+      errEl.textContent = "Iltimos, kamida 1 ta rasm tanlang.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    const missingAns = photoDrafts.some(d => !d.cText.trim());
+    if (missingAns) {
+      errEl.textContent = "Har bir rasm uchun '✓ To'g'ri javob' qatorini to'ldiring (yoki '✨ AI bilan to'ldirish' tugmasini bosing).";
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    const btn = $("btnContinuePhotoDeck");
+    btn.disabled = true;
+    btn.textContent = "⏳ Rasmlar serverga saqlanmoqda...";
+
+    // Collect pool of all correct answers for smart sibling distractor auto-generation!
+    const allCorrectPool = [];
+    photoDrafts.forEach(d => {
+      d.cText.split(/\n|\|/).map(s => s.trim()).filter(Boolean).forEach(ans => {
+        if (!allCorrectPool.includes(ans)) allCorrectPool.push(ans);
+      });
+    });
+
+    const finalCards = [];
+    for (let i = 0; i < photoDrafts.length; i++) {
+      const d = photoDrafts[i];
+      if (!d.mediaUrl && d.dataUrl) {
+        const { data: upRes } = await api("/api/media/upload", {
+          method: "POST",
+          body: JSON.stringify({ data_url: d.dataUrl }),
+        });
+        if (!upRes.ok || !upRes.media) {
+          btn.disabled = false;
+          btn.textContent = "Davom etish (Bazani nomlash va saqlash) →";
+          errEl.textContent = upRes.error || "Rasm yuklashda xatolik yuz berdi.";
+          errEl.classList.remove("hidden");
+          return;
+        }
+        d.mediaUrl = upRes.media.url;
+      }
+
+      const cList = d.cText.split(/\n|\|/).map(s => s.trim()).filter(Boolean);
+      let wList = d.wText.split(/\n/).map(s => s.trim()).filter(Boolean);
+
+      if (wList.length === 0) {
+        const candidates = shuffle(allCorrectPool.filter(a => !cList.includes(a)));
+        wList = candidates.slice(0, 3);
+        const fallbacks = ["Yuqoridagilarning barchasi", "To'g'ri javob berilmagan", "Norma holati"];
+        let fIdx = 0;
+        while (wList.length < 3 && fIdx < fallbacks.length) {
+          if (!cList.includes(fallbacks[fIdx]) && !wList.includes(fallbacks[fIdx])) {
+            wList.push(fallbacks[fIdx]);
+          }
+          fIdx++;
+        }
+      }
+
+      const shouldAttach = d.attachImg !== undefined ? d.attachImg : true;
+      finalCards.push({
+        q: d.q.trim() || "Rasmda nima tasvirlangan?",
+        c: cList,
+        w: wList,
+        img: shouldAttach ? d.mediaUrl : "",
+        x: d.x || null,
+      });
+    }
+
+    btn.disabled = false;
+    btn.textContent = "Davom etish (Bazani nomlash va saqlash) →";
+
+    previewFormatName = `Rasmli Test (${finalCards.length} ta)`;
+    previewTopicsPayload = [{ title: "1-mavzu: Rasmli testlar", cards: finalCards }];
+
+    showUploadStep2Summary({
+      format: previewFormatName,
+      total: finalCards.length,
+      multi: finalCards.filter(c => c.c.length > 1).length,
+      images: finalCards.filter(c => c.img).length,
+    });
   }
 
   async function analyzeUploadedBaza() {
@@ -1158,27 +1897,42 @@
     previewTopicsPayload = data.topics || [];
     previewFormatName = data.format || "auto";
 
+    showUploadStep2Summary({
+      format: data.format,
+      total: data.stats.total,
+      multi: data.stats.multi_answer,
+      images: data.stats.with_images || 0,
+    });
+  }
+
+  function showUploadStep2Summary({ format, total, multi, images }) {
+    const imgChip = images > 0 ? ` · <b style="color:var(--sky)">🖼 ${images} tasi rasmli!</b>` : "";
     $("upPreviewSummary").innerHTML = `
-      <b>✓ Muvaffaqiyatli o'qildi!</b> Format: <b>${esc(data.format)}</b> ·
-      Jami <b>${data.stats.total} ta</b> savol (shundan <b>${data.stats.multi_answer} tasi</b> ko'p javobli) ·
+      <b>✓ Muvaffaqiyatli tayyorlandi!</b> Format: <b>${esc(format)}</b> ·
+      Jami <b>${total} ta</b> savol (<b>${multi} tasi</b> ko'p javobli${imgChip}) ·
       <b>${previewTopicsPayload.length} ta</b> mavzuga ajratildi.
     `;
 
     if (!$("inpDeckTitle").value) {
       $("inpDeckTitle").value = pendingUploadFile
         ? pendingUploadFile.name.replace(/\.(docx|txt)$/i, "")
-        : "Mening yangi bazam";
+        : (images > 0 ? "Rasmli test bazam" : "Mening yangi bazam");
     }
     $("admPublicToggleWrap").classList.toggle("hidden", !(currentUser && currentUser.is_admin));
 
-    $("upTopicsPreviewList").innerHTML = previewTopicsPayload.map((t, idx) => `
-      <div style="display:flex; align-items:center; gap:8px">
-        <input class="input up-topic-inp" data-tidx="${idx}" value="${esc(t.title)}" />
-        <span class="badge badge-muted" style="flex-shrink:0">${t.cards.length} savol</span>
-      </div>
-    `).join("");
+    $("upTopicsPreviewList").innerHTML = previewTopicsPayload.map((t, idx) => {
+      const imgCnt = (t.cards || []).filter(c => cardHasAnyImage(c)).length;
+      return `
+        <div style="display:flex; align-items:center; gap:8px">
+          <input class="input up-topic-inp" data-tidx="${idx}" value="${esc(t.title)}" />
+          <span class="badge badge-muted" style="flex-shrink:0">${t.cards.length} savol${imgCnt ? ` · 🖼${imgCnt}` : ""}</span>
+        </div>
+      `;
+    }).join("");
 
+    $("uploadSourceTabs").classList.add("hidden");
     $("upStep1").classList.add("hidden");
+    $("upPhotoStep").classList.add("hidden");
     $("upStep2").classList.remove("hidden");
   }
 
@@ -1214,9 +1968,331 @@
     }
 
     $("modalUpload").classList.add("hidden");
-    showToast("🎉 Baza saqlandi va mavzularga ajratildi!");
+    showToast("🎉 Baza saqlandi! Yodlashni boshlaymiz.");
     await loadLibraryDecks();
     openDeck(data.deck.id);
+  }
+
+  // ------------------------------------------------------------------
+  // Add / Edit Visual Card Modal (#modalCardEdit)
+  // ------------------------------------------------------------------
+  function openCardEditModal(card = null) {
+    if (!activeDeckData || !activeDeckData.deck.can_edit) return;
+    editingCardRef = card;
+    cardEditImageUrl = card ? (card.img || "") : "";
+    cardEditPendingDataUrl = "";
+    cardEditAiExplain = null;
+
+    $("inpCardEditImg").value = "";
+    $("inpCardEditCam").value = "";
+    $("cardEditTitle").textContent = card ? `✎ Savol #${card.pos} va Rasmni tahrirlash` : "📸 Bazaga yangi savol / rasm qo'shish";
+    $("btnDeleteCard").classList.toggle("hidden", !card);
+    $("cardEditTopicWrap").classList.toggle("hidden", Boolean(card));
+
+    if (!card) {
+      const selT = $("selCardEditTopic");
+      selT.innerHTML = activeDeckData.topics.map(t => `<option value="${t.id}">${esc(t.title)}</option>`).join("");
+      if (selectedTopicId > 0) selT.value = String(selectedTopicId);
+    }
+
+    $("inpCardEditQ").value = card ? card.q : "";
+    $("inpCardEditC").value = card ? (card.c || []).join("\n") : "";
+    $("inpCardEditW").value = card ? (card.w || []).join("\n") : "";
+    $("inpCardEditNote").value = card ? (card.n || "") : "";
+
+    refreshCardEditImageUI();
+    $("modalCardEdit").classList.remove("hidden");
+  }
+
+  function refreshCardEditImageUI() {
+    const src = cardEditPendingDataUrl || cardEditImageUrl;
+    $("cardEditImgPreviewWrap").classList.toggle("hidden", !src);
+    $("btnCardEditRemoveImg").classList.toggle("hidden", !src);
+    $("btnCardEditAiFill").classList.toggle("hidden", !cardEditPendingDataUrl);
+    if (src) $("cardEditImgPreview").src = src;
+  }
+
+  async function handleCardEditFilePicked(file) {
+    if (!file) return;
+    try {
+      cardEditPendingDataUrl = await compressImageFile(file, 1200, 0.82);
+      refreshCardEditImageUI();
+      showToast("🖼 Rasm biriktirildi!");
+    } catch (e) {
+      showToast("Rasmni o'qishda xatolik");
+    }
+  }
+
+  async function runCardEditAiFill() {
+    if (!cardEditPendingDataUrl) return;
+    const btn = $("btnCardEditAiFill");
+    btn.disabled = true;
+    btn.textContent = "⏳ AI tahlil qilmoqda...";
+
+    const { data } = await api("/api/baza/vision-parse", {
+      method: "POST",
+      body: JSON.stringify({
+        data_url: cardEditPendingDataUrl,
+        mode: "auto",
+        hint: $("inpCardEditC").value.trim(),
+      }),
+    });
+
+    btn.disabled = false;
+    btn.textContent = "✨ Rasmdan AI savol tuzish";
+
+    if (!data.ok || !data.cards || !data.cards.length) {
+      showToast(data.error || "AI savol tuza olmadi");
+      return;
+    }
+
+    const first = data.cards[0];
+    if (data.media && data.media.url) {
+      cardEditImageUrl = data.media.url;
+      cardEditPendingDataUrl = "";
+    }
+    $("inpCardEditQ").value = first.q || "";
+    $("inpCardEditC").value = (first.c || []).join("\n");
+    $("inpCardEditW").value = (first.w || []).join("\n");
+    cardEditAiExplain = first.x || null;
+    refreshCardEditImageUI();
+    showToast("✨ AI savol va javoblarni to'ldirdi!");
+  }
+
+  async function saveCardEditModal() {
+    if (!activeDeckData) return;
+    const q = $("inpCardEditQ").value.trim();
+    const cList = $("inpCardEditC").value.split(/\n/).map(s => s.trim()).filter(Boolean);
+    let wList = $("inpCardEditW").value.split(/\n/).map(s => s.trim()).filter(Boolean);
+    const note = $("inpCardEditNote").value.trim();
+
+    if (!cList.length) {
+      showToast("Kamida 1 ta to'g'ri javob kiriting!");
+      return;
+    }
+    if (!wList.length) {
+      // Auto-pick 3 distractors from other cards in the same deck!
+      const otherAnswers = [];
+      activeDeckData.cards.forEach(c => {
+        if (!editingCardRef || c.id !== editingCardRef.id) {
+          (c.c || []).forEach(ans => {
+            if (!cList.includes(ans) && !otherAnswers.includes(ans)) otherAnswers.push(ans);
+          });
+        }
+      });
+      wList = shuffle(otherAnswers).slice(0, 3);
+      if (!wList.length) {
+        wList = ["Yuqoridagilarning barchasi", "To'g'ri javob yo'q", "Norma"];
+      }
+    }
+
+    const btn = $("btnSaveCardEdit");
+    btn.disabled = true;
+    btn.textContent = "⏳ Saqlanmoqda...";
+
+    let finalImgUrl = cardEditImageUrl;
+    if (cardEditPendingDataUrl) {
+      const { data: upRes } = await api("/api/media/upload", {
+        method: "POST",
+        body: JSON.stringify({ data_url: cardEditPendingDataUrl, deck_id: activeDeckData.deck.id }),
+      });
+      if (!upRes.ok || !upRes.media) {
+        btn.disabled = false;
+        btn.textContent = "💾 Saqlash";
+        showToast(upRes.error || "Rasmni saqlashda xatolik");
+        return;
+      }
+      finalImgUrl = upRes.media.url;
+    }
+
+    const finalQ = q || (finalImgUrl ? "Rasmda ko'rsatilgan savolga to'g'ri javobni toping:" : "");
+    if (!finalQ) {
+      btn.disabled = false;
+      btn.textContent = "💾 Saqlash";
+      showToast("Savol matnini kiriting yoki rasm yuklang!");
+      return;
+    }
+
+    if (editingCardRef) {
+      const imgChanged = finalImgUrl !== (editingCardRef.img || "");
+      const payload = {
+        q: finalQ,
+        c: cList,
+        w: wList,
+        n: note,
+        img: finalImgUrl,
+      };
+      if (imgChanged) payload.occlusions = [];
+      const { data } = await api(`/api/cards/${editingCardRef.id}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      btn.disabled = false;
+      btn.textContent = "💾 Saqlash";
+      if (!data.ok) {
+        showToast(data.error || "Saqlashda xatolik");
+        return;
+      }
+      Object.assign(editingCardRef, data.card);
+      $("modalCardEdit").classList.add("hidden");
+      showToast("✓ Savol yangilandi!");
+      renderStudySubView();
+    } else {
+      const topicId = Number($("selCardEditTopic").value || selectedTopicId || 0);
+      const { data } = await api(`/api/decks/${activeDeckData.deck.id}/cards`, {
+        method: "POST",
+        body: JSON.stringify({
+          topic_id: topicId,
+          cards: [{ q: finalQ, c: cList, w: wList, n: note, img: finalImgUrl, x: cardEditAiExplain }],
+        }),
+      });
+      btn.disabled = false;
+      btn.textContent = "💾 Saqlash";
+      if (!data.ok) {
+        showToast(data.error || "Qo'shishda xatolik");
+        return;
+      }
+      $("modalCardEdit").classList.add("hidden");
+      showToast("🎉 Yangi savol qo'shildi!");
+      await openDeck(activeDeckData.deck.id, selectedTopicId);
+    }
+  }
+
+  async function deleteEditingCard() {
+    if (!editingCardRef || !activeDeckData) return;
+    const yes = await uiConfirm("Ushbu savolni bazadan o'chirmoqchimisiz?", "Savolni o'chirish");
+    if (!yes) return;
+    const { data } = await api(`/api/cards/${editingCardRef.id}`, { method: "DELETE" });
+    if (data.ok) {
+      $("modalCardEdit").classList.add("hidden");
+      showToast("🗑 Savol o'chirildi.");
+      await openDeck(activeDeckData.deck.id, selectedTopicId);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Interactive Image Occlusion Editor (#modalOcclusion — Touch & Mouse!)
+  // ------------------------------------------------------------------
+  function openOcclusionEditor(card) {
+    if (!card || !card.img) return;
+    occlTargetCard = card;
+    occlDraftBoxes = Array.isArray(card.occlusions) ? card.occlusions.map(b => Object.assign({}, b)) : [];
+    $("occlEditorImg").src = card.img;
+    renderOcclusionDraftBoxes();
+    $("modalOcclusion").classList.remove("hidden");
+  }
+
+  function renderOcclusionDraftBoxes(tempRect = null) {
+    const layer = $("occlBoxesLayer");
+    const all = occlDraftBoxes.map((b, idx) => `
+      <div class="occl-edit-box" data-occl-idx="${idx}"
+           style="left:${(b.x * 100).toFixed(2)}%;top:${(b.y * 100).toFixed(2)}%;width:${(b.w * 100).toFixed(2)}%;height:${(b.h * 100).toFixed(2)}%">
+        #${idx + 1} ✕
+      </div>
+    `).join("");
+
+    const tempHtml = tempRect ? `
+      <div class="occl-edit-box" style="pointer-events:none; opacity:0.65; left:${(tempRect.x * 100).toFixed(2)}%;top:${(tempRect.y * 100).toFixed(2)}%;width:${(tempRect.w * 100).toFixed(2)}%;height:${(tempRect.h * 100).toFixed(2)}%">+</div>
+    ` : "";
+
+    layer.innerHTML = all + tempHtml;
+    layer.querySelectorAll("[data-occl-idx]").forEach(el => {
+      el.addEventListener("pointerdown", e => e.stopPropagation());
+      el.addEventListener("click", e => {
+        e.stopPropagation();
+        const idx = Number(el.getAttribute("data-occl-idx"));
+        occlDraftBoxes.splice(idx, 1);
+        renderOcclusionDraftBoxes();
+      });
+    });
+  }
+
+  function initOcclusionPointerDrawing() {
+    const stage = $("occlEditorStage");
+    let dragStart = null;
+
+    function normPoint(e) {
+      const rect = $("occlEditorImg").getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      return { x, y };
+    }
+
+    stage.addEventListener("pointerdown", e => {
+      if (e.target.hasAttribute("data-occl-idx")) return;
+      const pt = normPoint(e);
+      if (!pt) return;
+      e.preventDefault();
+      dragStart = pt;
+      try { stage.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+
+    stage.addEventListener("pointermove", e => {
+      if (!dragStart) return;
+      const pt = normPoint(e);
+      if (!pt) return;
+      e.preventDefault();
+      const x = Math.min(dragStart.x, pt.x);
+      const y = Math.min(dragStart.y, pt.y);
+      const w = Math.abs(pt.x - dragStart.x);
+      const h = Math.abs(pt.y - dragStart.y);
+      if (w > 0.015 && h > 0.015) {
+        renderOcclusionDraftBoxes({ x, y, w, h });
+      }
+    });
+
+    function endDrag(e) {
+      if (!dragStart) return;
+      const pt = normPoint(e) || dragStart;
+      const x = Math.min(dragStart.x, pt.x);
+      const y = Math.min(dragStart.y, pt.y);
+      const w = Math.abs(pt.x - dragStart.x);
+      const h = Math.abs(pt.y - dragStart.y);
+      dragStart = null;
+      if (w >= 0.025 && h >= 0.02) {
+        occlDraftBoxes.push({
+          id: "m" + (occlDraftBoxes.length + 1),
+          x: Number(x.toFixed(4)),
+          y: Number(y.toFixed(4)),
+          w: Number(w.toFixed(4)),
+          h: Number(h.toFixed(4)),
+          label: String(occlDraftBoxes.length + 1),
+        });
+        haptic("light");
+      }
+      renderOcclusionDraftBoxes();
+    }
+
+    stage.addEventListener("pointerup", endDrag);
+    stage.addEventListener("pointercancel", () => {
+      dragStart = null;
+      renderOcclusionDraftBoxes();
+    });
+  }
+
+  async function saveOcclusionMasks() {
+    if (!occlTargetCard) return;
+    const btn = $("btnOcclSave");
+    btn.disabled = true;
+    btn.textContent = "⏳ Saqlanmoqda...";
+
+    const { data } = await api(`/api/cards/${occlTargetCard.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ occlusions: occlDraftBoxes }),
+    });
+
+    btn.disabled = false;
+    btn.textContent = "💾 Yashirishlarni saqlash";
+
+    if (!data.ok) {
+      showToast(data.error || "Xatolik");
+      return;
+    }
+    occlTargetCard.occlusions = data.card.occlusions || [];
+    $("modalOcclusion").classList.add("hidden");
+    showToast(`🎭 ${occlTargetCard.occlusions.length} ta yashirish stikeri saqlandi!`);
+    renderStudySubView();
   }
 
   // ------------------------------------------------------------------
@@ -1257,10 +2333,11 @@
     localStorage.setItem(TOKEN_KEY, authToken);
     currentUser = data.user;
     $("modalAuth").classList.add("hidden");
-    applyBrandingAndAuthUI();
+    await syncGuestSrsToServer();
+    await refreshConfigState();
     showToast(`Xush kelibsiz, ${currentUser.full_name}!`);
     await Promise.all([loadLibraryDecks(), loadHomeLeaderboard()]);
-    if (activeDeckData) openDeck(activeDeckData.deck.id);
+    if (activeDeckData) openDeck(activeDeckData.deck.id, selectedTopicId);
     if (pendingAutoApplyPromoCode) {
       const autoCode = pendingAutoApplyPromoCode;
       pendingAutoApplyPromoCode = "";
@@ -1269,7 +2346,7 @@
   }
 
   // ------------------------------------------------------------------
-  // Payment Modal (Card Transfer 9860... + Receipt Upload + Auto Poll + Promo)
+  // Payment Modal (Card Transfer + Receipt Upload + Auto Poll + Promo)
   // ------------------------------------------------------------------
   function renderPayRequestBanner(reqObj) {
     const b = $("payReqStatusBanner");
@@ -1281,7 +2358,7 @@
       b.classList.remove("hidden");
       b.style.background = "var(--amber-soft)";
       b.style.border = "1px solid var(--amber)";
-      b.innerHTML = `<b>⏳ Chekingiz yuborilgan va ko'rib chiqilmoqda!</b><br><span style="font-size:12px">Admin tasdiqlashi bilan shu sahifaning o'zida Premium avtomatik yonadi (yangilash shart emas).</span>`;
+      b.innerHTML = `<b>⏳ Chekingiz yuborilgan va ko'rib chiqilmoqda!</b><br><span style="font-size:12px">Admin tasdiqlashi bilan shu sahifaning o'zida Premium avtomatik yonadi.</span>`;
       startPaymentStatusPoll();
     } else if (reqObj.status === "rejected") {
       b.classList.remove("hidden");
@@ -1308,7 +2385,7 @@
       box.style.border = "1.5px solid var(--green)";
       txt.innerHTML =
         `✅ <b><code>${esc(appliedPromo.code)}</code> (-${appliedPromo.discount_percent}%)</b> chegirma qo'llandi! ` +
-        `Endi kartaga atigi <b>${fmtUzs(appliedPromo.final_price_uzs)}</b> o'tkazib chek yuklang.`;
+        `Kartaga atigi <b>${fmtUzs(appliedPromo.final_price_uzs)}</b> o'tkazib chek yuklang.`;
       btnQuick.classList.add("hidden");
       return;
     }
@@ -1322,7 +2399,7 @@
         `🔥 <b>Birinchi ${featuredPromo.max_uses} kishiga ${featuredPromo.discount_percent}% chegirma!</b> ` +
         `(Qoldi: <b>${featuredPromo.remaining}/${featuredPromo.max_uses} joy</b>) · ` +
         `Narxi: <b>${fmtUzs(featuredPromo.final_price_uzs)}</b>`;
-      btnQuick.textContent = `🔥 ${featuredPromo.discount_percent}% Chegirmani qo'llash (${featuredPromo.code})`;
+      btnQuick.textContent = `🔥 -${featuredPromo.discount_percent}% (${featuredPromo.code})`;
       btnQuick.classList.remove("hidden");
     } else {
       box.classList.add("hidden");
@@ -1343,8 +2420,9 @@
         currentUser.is_paid = 1;
         applyBrandingAndAuthUI();
         $("modalPay").classList.add("hidden");
+        haptic("success");
         showToast("🎉 To'lovingiz tasdiqlandi! To'liq Premium kirish ochildi!");
-        if (activeDeckData) openDeck(activeDeckData.deck.id);
+        if (activeDeckData) openDeck(activeDeckData.deck.id, selectedTopicId);
       } else if (data.latest_request && data.latest_request.status === "rejected") {
         clearInterval(payPollTimer);
         renderPayRequestBanner(data.latest_request);
@@ -1397,39 +2475,6 @@
     }
   }
 
-  function compressReceiptImage(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error("Rasmni o'qib bo'lmadi"));
-      reader.onload = () => {
-        const img = new Image();
-        img.onerror = () => resolve(reader.result);
-        img.onload = () => {
-          const maxDim = 1000;
-          let w = img.width;
-          let h = img.height;
-          if (w > maxDim || h > maxDim) {
-            if (w > h) {
-              h = Math.round((h * maxDim) / w);
-              w = maxDim;
-            } else {
-              w = Math.round((w * maxDim) / h);
-              h = maxDim;
-            }
-          }
-          const canvas = document.createElement("canvas");
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext("2d");
-          ctx.drawImage(img, 0, 0, w, h);
-          resolve(canvas.toDataURL("image/jpeg", 0.78));
-        };
-        img.src = reader.result;
-      };
-      reader.readAsDataURL(file);
-    });
-  }
-
   async function submitReceiptToAdmin() {
     if (!pendingReceiptDataUrl) {
       showToast("📷 Iltimos, avval to'lov cheki rasmini (skrinshotini) tanlang!");
@@ -1456,6 +2501,7 @@
       return;
     }
 
+    haptic("success");
     showToast("✅ Chekingiz yuborildi! Admin tekshirishi bilan Premium avtomatik yonadi.");
     renderPayRequestBanner({ status: "pending" });
     await refreshConfigState();
@@ -1483,12 +2529,12 @@
     applyBrandingAndAuthUI();
     setTimeout(() => {
       $("modalPay").classList.add("hidden");
-      if (activeDeckData) openDeck(activeDeckData.deck.id);
+      if (activeDeckData) openDeck(activeDeckData.deck.id, selectedTopicId);
     }, 900);
   }
 
   // ------------------------------------------------------------------
-  // Admin Dashboard
+  // Admin Dashboard (Lazy Receipt Image Loading + Admin Password Change)
   // ------------------------------------------------------------------
   async function openAdminDashboard() {
     switchMainView("admin");
@@ -1517,6 +2563,7 @@
     $("admCfgName").value = s.platform_name || "AntiUniTest";
     $("admCfgPrice").value = s.price_uzs || "24990";
     $("admCfgDemo").value = s.free_demo_limit || "15";
+    $("admNewPassword").value = "";
     $("admCfgTestMode").value = s.payment_test_mode || "false";
     $("admClickService").value = s.click_service_id || "";
     $("admClickMerchant").value = s.click_merchant_id || "";
@@ -1525,7 +2572,6 @@
     $("admPaymeSecret").value = s.payme_secret_key || "";
     $("admSupportTg").value = s.support_telegram || "";
 
-    // Render Incoming Receipts Table
     const reqs = data.payment_requests || [];
     $("admReceiptsTable").innerHTML = reqs.map(r => {
       const dt = new Date((r.created_at || 0) * 1000).toLocaleString("uz-UZ");
@@ -1544,14 +2590,14 @@
           <td><b>${esc(r.full_name)}</b><br><span style="font-size:11.5px; color:var(--muted)">${esc(r.phone)}</span></td>
           <td><b>${fmtUzs(r.amount_uzs)}</b>${promoBadge}${r.sender_note ? `<br><span style="font-size:11.5px; color:var(--muted)">${esc(r.sender_note)}</span>` : ""}</td>
           <td>
-            <button class="btn btn-outline" style="padding:4px 10px" data-zoom-req="${r.id}">🖼 Chekni ko'rish</button>
+            <button class="btn btn-outline btn-sm" data-zoom-req="${r.id}">🖼 Chekni ko'rish</button>
           </td>
           <td>${statusBadge}</td>
           <td>
             ${r.status === "pending" ? `
               <div style="display:flex; gap:6px; flex-wrap:wrap">
-                <button class="btn btn-green" style="padding:5px 10px" data-rev-id="${r.id}" data-rev-act="approve">✓ Tasdiqlash</button>
-                <button class="btn btn-danger" style="padding:5px 10px" data-rev-id="${r.id}" data-rev-act="reject">✕ Rad etish</button>
+                <button class="btn btn-green btn-sm" data-rev-id="${r.id}" data-rev-act="approve">✓ Tasdiqlash</button>
+                <button class="btn btn-danger btn-sm" data-rev-id="${r.id}" data-rev-act="reject">✕ Rad etish</button>
               </div>
             ` : "—"}
           </td>
@@ -1560,13 +2606,20 @@
     }).join("") || `<tr><td colspan="6" style="color:var(--muted); text-align:center; padding:18px">Hozircha kelgan cheklar yo'q</td></tr>`;
 
     $("admReceiptsTable").querySelectorAll("[data-zoom-req]").forEach(btn => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
         const rid = Number(btn.getAttribute("data-zoom-req"));
         const found = reqs.find(x => x.id === rid);
-        if (!found) return;
-        $("zoomReceiptTitle").textContent = `#${found.id} — ${found.full_name} (${found.phone})`;
-        $("zoomReceiptImg").src = found.receipt_data_url;
-        $("modalReceiptZoom").classList.remove("hidden");
+        btn.disabled = true;
+        const { data: recData } = await api(`/api/admin/receipts/${rid}`);
+        btn.disabled = false;
+        if (!recData.ok || !recData.receipt_data_url) {
+          showToast("Chek rasmi topilmadi");
+          return;
+        }
+        openImageZoom(
+          recData.receipt_data_url,
+          found ? `#${found.id} — ${found.full_name} (${found.phone})` : `Chek #${rid}`
+        );
       });
     });
 
@@ -1576,7 +2629,9 @@
         const act = btn.getAttribute("data-rev-act");
         let note = "";
         if (act === "reject") {
-          note = prompt("Rad etish sababi (ixtiyoriy):", "To'lov cheki tasdiqlanmadi") || "";
+          const inp = await uiPrompt("Rad etish sababi (ixtiyoriy):", "To'lov cheki tasdiqlanmadi", "Rad etish");
+          if (inp === null) return;
+          note = inp;
         }
         const { data: revRes } = await api("/api/admin/receipts/review", {
           method: "POST",
@@ -1593,11 +2648,11 @@
       const discPrice = Math.round(basePriceNum * (100 - pct) / 100);
       const rem = Math.max(0, Number(p.max_uses) - Number(p.used_count));
       const pctBadge = pct >= 100
-        ? '<span class="badge badge-primary">100% (Bepul VIP)</span>'
+        ? '<span class="badge badge-primary">100% (VIP)</span>'
         : `<span class="badge badge-amber">-${pct}% (${fmtUzs(discPrice)})</span>`;
       const featBtn = p.is_featured
-        ? `<button class="btn btn-amber" style="padding:4px 9px; font-size:11.5px" data-feat-promo="${p.id}" data-feat-val="0">🔥 Bannerda faol</button>`
-        : `<button class="btn btn-outline" style="padding:4px 9px; font-size:11.5px" data-feat-promo="${p.id}" data-feat-val="1">Bannerga qo'yish</button>`;
+        ? `<button class="btn btn-amber btn-sm" data-feat-promo="${p.id}" data-feat-val="0">🔥 Faol</button>`
+        : `<button class="btn btn-outline btn-sm" data-feat-promo="${p.id}" data-feat-val="1">Bannerga</button>`;
 
       return `
         <tr>
@@ -1606,7 +2661,7 @@
           <td><b>${p.used_count} / ${p.max_uses}</b> <span style="font-size:11.5px; color:var(--muted)">(Qoldi: ${rem})</span></td>
           <td>${featBtn}</td>
           <td>${p.used_count < p.max_uses ? '<span class="badge badge-green">Faol</span>' : '<span class="badge badge-muted">Tugagan</span>'}</td>
-          <td><button class="btn btn-danger" style="padding:4px 9px" data-del-promo="${p.id}">O'chirish</button></td>
+          <td><button class="btn btn-danger btn-sm" data-del-promo="${p.id}">O'chirish</button></td>
         </tr>
       `;
     }).join("") || `<tr><td colspan="6" style="color:var(--muted)">Promo-kodlar yo'q</td></tr>`;
@@ -1644,8 +2699,8 @@
         <td>${u.deck_count || 0}</td>
         <td>${u.is_paid ? '<span class="badge badge-green">💎 Premium</span>' : '<span class="badge badge-muted">Demo</span>'}</td>
         <td>
-          ${!u.is_admin ? `<button class="btn btn-outline" style="padding:4px 10px" data-tog-uid="${u.id}" data-tog-val="${u.is_paid ? 0 : 1}">
-            ${u.is_paid ? "Premiumni o'chirish" : "✓ Premium yoqish"}
+          ${!u.is_admin ? `<button class="btn btn-outline btn-sm" data-tog-uid="${u.id}" data-tog-val="${u.is_paid ? 0 : 1}">
+            ${u.is_paid ? "O'chirish" : "✓ Premium yoqish"}
           </button>` : "—"}
         </td>
       </tr>
@@ -1677,7 +2732,7 @@
   }
 
   // ------------------------------------------------------------------
-  // Event Listeners
+  // Event Listeners & iPhone Swipe Gestures
   // ------------------------------------------------------------------
   $("navHomeBrand").addEventListener("click", () => { switchMainView("library"); loadHomeLeaderboard(); });
   $("btnNavLibrary").addEventListener("click", () => { switchMainView("library"); loadLibraryDecks(); loadHomeLeaderboard(); });
@@ -1689,9 +2744,38 @@
   $("selLbDeckFilter").addEventListener("change", refreshFullLeaderboard);
   $("btnRefreshLb").addEventListener("click", refreshFullLeaderboard);
 
-  $("btnNavUpload").addEventListener("click", openUploadModal);
-  $("btnHeroUpload").addEventListener("click", openUploadModal);
-  $("btnUploadSmall").addEventListener("click", openUploadModal);
+  $("btnNavUpload").addEventListener("click", () => openUploadModal("doc"));
+  $("btnHeroUpload").addEventListener("click", () => openUploadModal("doc"));
+  $("btnHeroPhotoUpload").addEventListener("click", () => openUploadModal("photo"));
+  $("btnUploadSmall").addEventListener("click", () => openUploadModal("doc"));
+  $("btnUploadPhotoSmall").addEventListener("click", () => openUploadModal("photo"));
+
+  // Mobile Bottom Tab Bar bindings
+  document.querySelectorAll("[data-mobnav]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const target = btn.getAttribute("data-mobnav");
+      haptic("light");
+      if (target === "library") {
+        switchMainView("library");
+        loadLibraryDecks();
+        loadHomeLeaderboard();
+      } else if (target === "upload") {
+        openUploadModal("photo");
+      } else if (target === "leaderboard") {
+        openFullLeaderboard("");
+      } else if (target === "account") {
+        if (!currentUser) {
+          openAuthModal(false);
+        } else if (!currentUser.is_paid && !currentUser.is_admin) {
+          openPayModal(featuredPromo ? featuredPromo.code : "");
+        } else if (currentUser.is_admin) {
+          openAdminDashboard();
+        } else {
+          $("btnNavAuth").click();
+        }
+      }
+    });
+  });
 
   $("btnNavUpgrade").addEventListener("click", () => openPayModal(featuredPromo ? featuredPromo.code : ""));
   $("btnHeroBuy").addEventListener("click", () => openPayModal(featuredPromo ? featuredPromo.code : ""));
@@ -1704,7 +2788,8 @@
 
   $("btnNavAuth").addEventListener("click", async () => {
     if (currentUser) {
-      if (!confirm("Hisobdan chiqmoqchimisiz?")) return;
+      const yes = await uiConfirm(`${currentUser.full_name} hisobidan chiqmoqchimisiz?`, "Hisobdan chiqish");
+      if (!yes) return;
       await api("/api/auth/logout", { method: "POST" });
       authToken = "";
       currentUser = null;
@@ -1725,9 +2810,11 @@
   $("tabAuthReg").addEventListener("click", () => { isRegisterMode = true; syncAuthTabs(); });
   $("btnSubmitAuth").addEventListener("click", submitAuth);
 
-  // Upload wizard bindings
+  // Upload & Photo Studio bindings
   $("btnCloseUpload").addEventListener("click", () => $("modalUpload").classList.add("hidden"));
-  $("dropZone").addEventListener("click", () => $("inpBazaFile").click());
+  document.querySelectorAll("[data-upsrc]").forEach(btn => {
+    btn.addEventListener("click", () => setUploadSourceTab(btn.getAttribute("data-upsrc")));
+  });
   $("inpBazaFile").addEventListener("change", e => handleFileChosen(e.target.files[0]));
   $("dropZone").addEventListener("dragover", e => { e.preventDefault(); $("dropZone").classList.add("dragover"); });
   $("dropZone").addEventListener("dragleave", () => $("dropZone").classList.remove("dragover"));
@@ -1736,28 +2823,107 @@
     $("dropZone").classList.remove("dragover");
     if (e.dataTransfer.files[0]) handleFileChosen(e.dataTransfer.files[0]);
   });
+
+  $("inpPhotoStudioFiles").addEventListener("change", e => {
+    addPhotoFilesToStudio(e.target.files);
+    e.target.value = "";
+  });
+  $("inpPhotoCameraFile").addEventListener("change", e => {
+    addPhotoFilesToStudio(e.target.files);
+    e.target.value = "";
+  });
+  $("btnRunAiOnDrafts").addEventListener("click", runAiVisionOnPhotoDrafts);
+  $("btnContinuePhotoDeck").addEventListener("click", finalizePhotoStudioToStep2);
+
   $("btnAnalyzeBaza").addEventListener("click", analyzeUploadedBaza);
   $("btnBackStep1").addEventListener("click", () => {
-    $("upStep2").classList.add("hidden");
-    $("upStep1").classList.remove("hidden");
+    $("uploadSourceTabs").classList.remove("hidden");
+    setUploadSourceTab(uploadSourceTab);
   });
   $("btnSaveDeckFinal").addEventListener("click", saveAnalyzedBaza);
 
+  // Clipboard Paste image support (Ctrl+V or iOS Paste inside Upload or CardEdit)
+  document.addEventListener("paste", e => {
+    const items = e.clipboardData && e.clipboardData.items;
+    if (!items) return;
+    const imgFiles = [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type && items[i].type.startsWith("image/")) {
+        const f = items[i].getAsFile();
+        if (f) imgFiles.push(f);
+      }
+    }
+    if (!imgFiles.length) return;
+    if (!$("modalCardEdit").classList.contains("hidden")) {
+      e.preventDefault();
+      handleCardEditFilePicked(imgFiles[0]);
+    } else if (!$("modalUpload").classList.contains("hidden")) {
+      e.preventDefault();
+      setUploadSourceTab("photo");
+      addPhotoFilesToStudio(imgFiles);
+    }
+  });
+
+  // Card Add / Edit Modal bindings
+  $("btnAddCardToDeck").addEventListener("click", () => openCardEditModal(null));
+  $("btnAnkiAddImgEmpty").addEventListener("click", () => openCardEditModal(null));
+  $("btnAnkiEditCard").addEventListener("click", () => openCardEditModal(currentStudyCard()));
+  $("btnQuizEditCard").addEventListener("click", () => openCardEditModal(currentStudyCard()));
+  $("btnCloseCardEdit").addEventListener("click", () => $("modalCardEdit").classList.add("hidden"));
+  $("btnCancelCardEdit").addEventListener("click", () => $("modalCardEdit").classList.add("hidden"));
+  $("inpCardEditImg").addEventListener("change", e => handleCardEditFilePicked(e.target.files[0]));
+  $("inpCardEditCam").addEventListener("change", e => handleCardEditFilePicked(e.target.files[0]));
+  $("btnCardEditRemoveImg").addEventListener("click", () => {
+    cardEditImageUrl = "";
+    cardEditPendingDataUrl = "";
+    refreshCardEditImageUI();
+  });
+  $("btnCardEditAiFill").addEventListener("click", runCardEditAiFill);
+  $("btnSaveCardEdit").addEventListener("click", saveCardEditModal);
+  $("btnDeleteCard").addEventListener("click", deleteEditingCard);
+
+  // Image Occlusion Editor bindings
+  initOcclusionPointerDrawing();
+  $("btnAnkiOcclude").addEventListener("click", () => openOcclusionEditor(currentStudyCard()));
+  $("btnCloseOcclusion").addEventListener("click", () => $("modalOcclusion").classList.add("hidden"));
+  $("btnOcclUndo").addEventListener("click", () => {
+    occlDraftBoxes.pop();
+    renderOcclusionDraftBoxes();
+  });
+  $("btnOcclClear").addEventListener("click", () => {
+    occlDraftBoxes = [];
+    renderOcclusionDraftBoxes();
+  });
+  $("btnOcclSave").addEventListener("click", saveOcclusionMasks);
+
+  // Lightbox Zoom bindings
+  $("btnCloseZoom").addEventListener("click", () => $("modalReceiptZoom").classList.add("hidden"));
+  $("btnZoomToggleScale").addEventListener("click", () => {
+    isLightboxZoomed = !isLightboxZoomed;
+    const img = $("zoomReceiptImg");
+    if (isLightboxZoomed) {
+      img.style.maxWidth = "none";
+      img.style.width = "185%";
+      $("btnZoomToggleScale").textContent = "🔍 1x";
+    } else {
+      img.style.maxWidth = "100%";
+      img.style.width = "auto";
+      $("btnZoomToggleScale").textContent = "🔍 2x";
+    }
+  });
+
   // Pay modal & Receipt bindings
   $("btnClosePay").addEventListener("click", () => $("modalPay").classList.add("hidden"));
-  $("btnCloseZoom").addEventListener("click", () => $("modalReceiptZoom").classList.add("hidden"));
   $("btnCopyCard").addEventListener("click", () => {
     const rawDigits = ($("uiCardNumber").textContent || "").replace(/\s+/g, "");
-    navigator.clipboard.writeText(rawDigits).then(() => {
-      showToast(`📋 Karta raqami nusxalandi: ${rawDigits}`);
-    });
+    copyTextSafe(rawDigits, `📋 Karta raqami nusxalandi: ${rawDigits}`);
   });
   $("inpReceiptFile").addEventListener("change", async e => {
     const f = e.target.files[0];
     if (!f) return;
     $("txtReceiptFile").textContent = `⏳ Tayyorlanmoqda: ${f.name}...`;
     try {
-      pendingReceiptDataUrl = await compressReceiptImage(f);
+      pendingReceiptDataUrl = await compressImageFile(f, 1100, 0.8);
       $("txtReceiptFile").textContent = `✓ Tanlandi: ${f.name}`;
       $("imgReceiptPreview").src = pendingReceiptDataUrl;
       $("imgReceiptPreview").classList.remove("hidden");
@@ -1774,6 +2940,14 @@
   });
 
   // Study controls
+  $("btnToggleMobileTopics").addEventListener("click", () => {
+    const aside = $("topicsAsideBox");
+    aside.classList.toggle("mobile-collapsed");
+    $("btnToggleMobileTopics").textContent = aside.classList.contains("mobile-collapsed")
+      ? "📂 Mavzular ▾"
+      : "📂 Yopish ▴";
+  });
+
   $("btnBackToLib").addEventListener("click", () => {
     switchMainView("library");
     loadLibraryDecks();
@@ -1783,19 +2957,19 @@
   $("btnShareDeck").addEventListener("click", () => {
     if (!activeDeckData) return;
     const shareUrl = `${window.location.origin}/?share=${activeDeckData.deck.share_code}`;
-    navigator.clipboard.writeText(shareUrl).then(() => {
-      showToast("🔗 Baza ulashish ssilkasi nusxalandi! Guruhga yuborishingiz mumkin.");
-    });
+    shareOrCopyUrl(activeDeckData.deck.title, shareUrl);
   });
 
   $("btnResetDeckProgress").addEventListener("click", async () => {
-    if (!activeDeckData || !confirm("Ushbu bazadagi barcha yodlangan natijalaringizni nolga tushirmoqchimisiz?")) return;
+    if (!activeDeckData) return;
+    const yes = await uiConfirm("Ushbu bazadagi barcha yodlangan natijalaringizni nolga tushirmoqchimisiz?", "Progressni tozalash");
+    if (!yes) return;
     if (currentUser) {
       await api("/api/srs/reset", { method: "POST", body: JSON.stringify({ deck_id: activeDeckData.deck.id }) });
     } else {
       localStorage.removeItem(GUEST_SRS_KEY);
     }
-    openDeck(activeDeckData.deck.id);
+    openDeck(activeDeckData.deck.id, selectedTopicId);
   });
 
   document.querySelectorAll("[data-smode]").forEach(btn => {
@@ -1834,10 +3008,33 @@
     rebuildStudyQueue();
   });
 
+  // iPhone Touch Swipe left/right on Anki Flashcard
+  (() => {
+    const ankiBox = $("subAnki");
+    let sx = 0, sy = 0;
+    ankiBox.addEventListener("touchstart", e => {
+      if (e.touches.length !== 1) return;
+      sx = e.touches[0].clientX;
+      sy = e.touches[0].clientY;
+    }, { passive: true });
+    ankiBox.addEventListener("touchend", e => {
+      if (!sx || e.changedTouches.length !== 1 || !studyQueue.length) return;
+      const dx = e.changedTouches[0].clientX - sx;
+      const dy = e.changedTouches[0].clientY - sy;
+      sx = 0;
+      if (Math.abs(dx) > 68 && Math.abs(dx) > Math.abs(dy) * 1.8) {
+        haptic("light");
+        if (dx < 0) $("btnAnkiNext").click();
+        else $("btnAnkiPrev").click();
+      }
+    }, { passive: true });
+  })();
+
   function toggleStarActiveCard() {
     const c = currentStudyCard();
     if (!c) return;
     c.srs.star = !c.srs.star;
+    haptic("light");
     saveCardSrs(c);
     updateStudyStatsUI();
     renderStudySubView();
@@ -1864,6 +3061,7 @@
   $("btnExamFinish").addEventListener("click", finishTimedExam);
 
   $("inpStudySearch").addEventListener("input", renderStudyBrowse);
+  $("chkStudyOnlyImg").addEventListener("change", renderStudyBrowse);
   $("chkStudyShowWrong").addEventListener("change", renderStudyBrowse);
 
   // Admin bindings
@@ -1874,6 +3072,7 @@
       platform_name: $("admCfgName").value,
       price_uzs: $("admCfgPrice").value,
       free_demo_limit: $("admCfgDemo").value,
+      new_admin_password: $("admNewPassword").value.trim(),
       payment_test_mode: $("admCfgTestMode").value,
       click_service_id: $("admClickService").value,
       click_merchant_id: $("admClickMerchant").value,
@@ -1885,8 +3084,11 @@
     const { data } = await api("/api/admin/settings", { method: "POST", body: JSON.stringify(payload) });
     if (data.ok) {
       appSettings = data.settings;
+      $("admNewPassword").value = "";
       await refreshConfigState();
-      showToast("💾 Sozlamalar saqlandi!");
+      showToast("💾 Sozlamalar muvaffaqiyatli saqlandi!");
+    } else {
+      showToast(data.error || "Xatolik");
     }
   });
 
@@ -1944,7 +3146,9 @@
   document.addEventListener("keydown", e => {
     if ($("viewStudy").classList.contains("hidden")) return;
     if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
-    if (!$("modalUpload").classList.contains("hidden") || !$("modalAuth").classList.contains("hidden") || !$("modalPay").classList.contains("hidden")) return;
+    const anyModalOpen = ["modalUpload", "modalAuth", "modalPay", "modalCardEdit", "modalOcclusion", "modalReceiptZoom", "modalDialog"]
+      .some(id => !$(id).classList.contains("hidden"));
+    if (anyModalOpen) return;
 
     if (studyMode === "anki") {
       if (e.code === "Space" || e.code === "Enter") {

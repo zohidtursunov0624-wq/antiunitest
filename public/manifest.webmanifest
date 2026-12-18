@@ -1,0 +1,18 @@
+{
+  "name": "AntiUniTest — Imtihon Bazalari & Rasmli Anki",
+  "short_name": "AntiUniTest",
+  "description": "OTM va tibbiyot test bazalarini (.docx, .txt va rasmli testlar) mavzulashtirib, Anki, Image Occlusion va Reyting bilan yodlash platformasi.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
