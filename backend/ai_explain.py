@@ -10,7 +10,10 @@ from typing import Any, Dict, List, Optional
 
 from database import DB_LOCK, MEDIA_URL_RE, get_db, get_media_file
 
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+PRIMARY_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL_CHAIN = [PRIMARY_MODEL] + [
+    m for m in ("gemini-2.5-flash-lite", "gemini-2.0-flash") if m != PRIMARY_MODEL
+]
 _rr_lock = threading.Lock()
 _rr_index = 0
 
@@ -105,42 +108,46 @@ def call_gemini(
         )
     parts.append({"text": prompt})
 
-    payload = {
+    payload_base: Dict[str, Any] = {
         "contents": [{"parts": parts}],
         "generationConfig": {
             "temperature": 0.3,
             "responseMimeType": "application/json",
             "responseSchema": response_schema or EXPLAIN_SCHEMA,
-            "thinkingConfig": {"thinkingBudget": 0},
         },
     }
-    data = json.dumps(payload).encode("utf-8")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
 
     start = _next_start(len(keys))
     last_err = "noma'lum xato"
-    max_attempts = min(8, max(2, len(keys) * 2))
-    for attempt in range(max_attempts):
-        key = keys[(start + attempt) % len(keys)]
-        req = urllib.request.Request(
-            url,
-            data=data,
-            headers={"Content-Type": "application/json", "x-goog-api-key": key},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                d = json.loads(resp.read().decode("utf-8"))
-            return d["candidates"][0]["content"]["parts"][0]["text"]
-        except urllib.error.HTTPError as he:
-            last_err = f"HTTP {he.code}"
-            if he.code in (429, 500, 502, 503, 504, 401, 403):
-                time.sleep(0.8 if attempt < len(keys) else 1.6)
-                continue
-            raise RuntimeError(last_err)
-        except Exception as exc:
-            last_err = str(exc)
-            time.sleep(0.4)
+
+    for model_name in MODEL_CHAIN:
+        req_payload = json.loads(json.dumps(payload_base))
+        if "2.5" in model_name:
+            req_payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
+        data = json.dumps(req_payload).encode("utf-8")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+
+        for k_idx in range(len(keys)):
+            key = keys[(start + k_idx) % len(keys)]
+            req = urllib.request.Request(
+                url,
+                data=data,
+                headers={"Content-Type": "application/json", "x-goog-api-key": key},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    d = json.loads(resp.read().decode("utf-8"))
+                return d["candidates"][0]["content"]["parts"][0]["text"]
+            except urllib.error.HTTPError as he:
+                last_err = f"{model_name} HTTP {he.code}"
+                if he.code in (429, 500, 502, 503, 504, 401, 403, 404):
+                    time.sleep(0.35)
+                    continue
+                raise RuntimeError(last_err)
+            except Exception as exc:
+                last_err = f"{model_name}: {exc}"
+                time.sleep(0.3)
     raise RuntimeError(f"Barcha key'lar band yoki xato: {last_err}")
 
 
@@ -504,35 +511,17 @@ def batch_generate(deck_id: int, per_call: int = 4, topic_id: int = 0) -> Dict[s
     if missing_rows:
         first_img = (missing_rows[0].get("image_url") or "").strip()
         if first_img:
-            # Group by distinct image_url (up to 2 image groups in parallel if multiple API keys exist!)
-            img_groups: Dict[str, List[Dict[str, Any]]] = {}
-            max_groups = 2 if len(get_keys()) >= 2 else 1
-            for r in missing_rows:
-                iu = (r.get("image_url") or "").strip()
-                if not iu:
-                    continue
-                if iu not in img_groups:
-                    if len(img_groups) >= max_groups:
-                        continue
-                    img_groups[iu] = []
-                if len(img_groups[iu]) < 7:
-                    img_groups[iu].append(r)
-
-            def work_group(item_pair: Any) -> int:
-                nonlocal last_error
-                iu, grp_rows = item_pair
-                try:
-                    return generate_for_shared_image_group(deck_id, iu, grp_rows)
-                except Exception as exc:
-                    last_error = str(exc)
-                    return 0
-
-            with ThreadPoolExecutor(max_workers=max(1, len(img_groups))) as ex:
-                for cnt in ex.map(work_group, list(img_groups.items())):
-                    if cnt > 0:
-                        done += cnt
-                    else:
-                        failed += 1
+            # Solve 1 shared-image topic group (4–7 cards) per call cleanly without parallel quota spikes
+            grp_rows = [r for r in missing_rows if (r.get("image_url") or "").strip() == first_img][:7]
+            try:
+                cnt = generate_for_shared_image_group(deck_id, first_img, grp_rows)
+                if cnt > 0:
+                    done += cnt
+                else:
+                    failed += 1
+            except Exception as exc:
+                last_error = str(exc)
+                failed += 1
         else:
             text_batch = [r for r in missing_rows if not (r.get("image_url") or "").strip()][:per_call]
 
