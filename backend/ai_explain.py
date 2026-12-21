@@ -12,7 +12,7 @@ from database import DB_LOCK, MEDIA_URL_RE, get_db, get_media_file
 
 PRIMARY_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 MODEL_CHAIN = [PRIMARY_MODEL] + [
-    m for m in ("gemini-2.5-flash-lite", "gemini-2.0-flash") if m != PRIMARY_MODEL
+    m for m in ("gemini-2.5-flash-lite",) if m != PRIMARY_MODEL
 ]
 _rr_lock = threading.Lock()
 _rr_index = 0
