@@ -11,9 +11,7 @@ from typing import Any, Dict, List, Optional
 from database import DB_LOCK, MEDIA_URL_RE, get_db, get_media_file
 
 PRIMARY_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-MODEL_CHAIN = [PRIMARY_MODEL] + [
-    m for m in ("gemini-2.5-flash-lite",) if m != PRIMARY_MODEL
-]
+MODEL_CHAIN = [PRIMARY_MODEL]
 _rr_lock = threading.Lock()
 _rr_index = 0
 
@@ -127,8 +125,8 @@ def call_gemini(
         data = json.dumps(req_payload).encode("utf-8")
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
 
-        for k_idx in range(len(keys)):
-            key = keys[(start + k_idx) % len(keys)]
+        for attempt in range(max(len(keys), 2)):
+            key = keys[(start + attempt) % len(keys)]
             req = urllib.request.Request(
                 url,
                 data=data,
@@ -141,18 +139,27 @@ def call_gemini(
                 return d["candidates"][0]["content"]["parts"][0]["text"]
             except urllib.error.HTTPError as he:
                 last_err = f"{model_name} HTTP {he.code}"
-                if he.code in (429, 500, 502, 503, 504, 401, 403, 404):
-                    time.sleep(0.35)
+                if he.code in (429, 500, 502, 503, 504, 401, 403):
+                    time.sleep(0.75 if attempt < len(keys) else 1.5)
                     continue
                 raise RuntimeError(last_err)
             except Exception as exc:
                 last_err = f"{model_name}: {exc}"
-                time.sleep(0.3)
+                time.sleep(0.4)
     raise RuntimeError(f"Barcha key'lar band yoki xato: {last_err}")
 
 
 def _clean_img_tokens(text: str) -> str:
     return re.sub(r"\[img:/api/media/\d+\]", "[Rasm]", str(text or "")).strip()
+
+
+def _is_open_qa_card(correct: List[str], wrong: List[str]) -> bool:
+    if wrong:
+        return False
+    if not correct:
+        return True
+    first = (correct[0] or "").strip()
+    return first.startswith("💡") or first.startswith("🤖")
 
 
 def _build_prompt(
@@ -162,6 +169,27 @@ def _build_prompt(
     has_image: bool = False,
     sibling_context: str = "",
 ) -> str:
+    if _is_open_qa_card(correct, wrong):
+        visual_open = (
+            "Agar rasm biriktirilgan bo'lsa, `visual_tip` maydonida rasmdagi asosiy ko'zga tashlanadigan belgini yoz; bo'lmasa bo'sh satr (\"\") qoldir.\n"
+            if has_image
+            else "`visual_tip` maydonini bo'sh satr (\"\") qoldir.\n"
+        )
+        return (
+            "Sen tajribali universitet (OTM va tibbiyot) ustozisan. Quyidagi savol og'zaki / qayta topshirish (javobsiz) imtihon savoli.\n"
+            "Talaba imtihonda AYNAN SHU savolga to'liq va lo'nda javob berishi uchun:\n"
+            "1) `why`: savolning ANIQ, QISQA va ILMIY TO'G'RI JAVOBINI (2-3 ta aniq gap yoki asosiy punktlar) o'zbek tilida yoz.\n"
+            "2) `mnemonic`: javobdagi asosiy kalit so'zlarni 2 soniyada eslab qolish formulasini / assotsiatsiyasini yoz.\n"
+            "3) `wrong`: bo'sh ro'yxat (`[]`) qoldir.\n"
+            f"{visual_open}\n"
+            f"SAVOL: {_clean_img_tokens(q)}\n\n"
+            "Faqat JSON formatida javob ber:\n"
+            '{"why": "Aniq va to\'liq javob (2-3 gap)", '
+            '"visual_tip": "", '
+            '"mnemonic": "Oson eslab qolish kaliti / formulasi", '
+            '"wrong": []}'
+        )
+
     visual_rule = (
         "Savolga RASM (sxema / mikropreparat) biriktirilgan!\n"
         "- `visual_tip` maydonida: rasmda to'g'ri javobga (va agar raqam berilgan bo'lsa, AYNAN shu raqamga!) mos keluvchi "

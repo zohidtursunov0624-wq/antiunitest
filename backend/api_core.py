@@ -656,9 +656,15 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             doc_xml_gz_b64 = body.get("document_xml_gz_b64")
             rels_xml_str = body.get("rels_xml")
             media_map = body.get("media_map") if isinstance(body.get("media_map"), dict) else None
+            pdf_lines = body.get("pdf_lines") if isinstance(body.get("pdf_lines"), list) else None
+            pdf_lines_gz_b64 = body.get("pdf_lines_gz_b64")
             topic_mode = str(body.get("topic_mode") or "auto")
             chunk_size = int(body.get("chunk_size") or 30)
             assume_first = bool(body.get("assume_first"))
+            allow_open = bool(body.get("allow_open_questions"))
+
+            if pdf_lines_gz_b64 and pdf_lines is None:
+                pdf_lines = json.loads(gzip.decompress(base64.b64decode(str(pdf_lines_gz_b64))).decode("utf-8"))
 
             doc_xml_bytes = None
             if doc_xml_gz_b64:
@@ -669,7 +675,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             rels_xml_bytes = str(rels_xml_str).encode("utf-8") if rels_xml_str else None
 
             file_bytes = None
-            if b64 and not doc_xml_bytes:
+            if b64 and not doc_xml_bytes and pdf_lines is None:
                 if "," in str(b64) and str(b64).startswith("data:"):
                     b64 = str(b64).split(",", 1)[1]
                 file_bytes = base64.b64decode(b64)
@@ -683,10 +689,12 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 file_bytes=file_bytes,
                 raw_text=raw_text,
                 assume_first_if_unmarked=assume_first,
+                allow_open_questions=allow_open,
                 image_saver=_docx_img_saver,
                 document_xml=doc_xml_bytes,
                 rels_xml=rels_xml_bytes,
                 media_map=media_map,
+                pdf_lines=pdf_lines,
             )
             if not parsed.get("ok"):
                 self._send_json(400, parsed)
@@ -1278,7 +1286,8 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                     new_occl = row.get("occlusion_json") or ""
                     occl_list = json.loads(new_occl) if new_occl else []
 
-                if not new_q or not new_c or not new_w:
+                is_open_qa = (json.loads(row["wrong_json"]) == [])
+                if not new_q or not new_c or (not new_w and not is_open_qa):
                     self._send_json(400, {"ok": False, "error": "Savol va javob variantlari bo'sh bo'lmasligi kerak."})
                     return
 

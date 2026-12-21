@@ -38,7 +38,8 @@
 
   // Upload & Photo Studio Wizard state
   let uploadSourceTab = "doc"; // doc | photo
-  let pendingUploadFile = null; // { name, base64 }
+  let pendingUploadFile = null; // { name, file }
+  let pendingScannedPdf = null; // { pdfDoc, numPages, name }
   let photoDrafts = []; // [{ id, dataUrl, mediaUrl, q, cText, wText, x, aiDone }]
   let previewTopicsPayload = [];
   let previewFormatName = "auto";
@@ -1377,9 +1378,14 @@
     }
 
     $("ankiWrongBox").classList.add("hidden");
-    $("ankiExplainBox").innerHTML = card.x ? explainHTML(card.x) : "";
-    $("btnAnkiToggleWrong").textContent = `Noto'g'ri variantlarni ko'rish (- ${card.w.length} ta)`;
-    $("ankiWrongBox").innerHTML = card.w.map(a => `
+    $("ankiExplainBox").innerHTML = card.x ? explainHTML(card.x, card.id) : "";
+    if (card.w && card.w.length > 0) {
+      $("btnAnkiToggleWrong").classList.remove("hidden");
+      $("btnAnkiToggleWrong").textContent = `Noto'g'ri variantlarni ko'rish (- ${card.w.length} ta)`;
+    } else {
+      $("btnAnkiToggleWrong").classList.add("hidden");
+    }
+    $("ankiWrongBox").innerHTML = (card.w || []).map(a => `
       <div class="ans-wrong"><span style="color:var(--rose); font-weight:900">−</span>${renderRichOptionHTML(a)}</div>
     `).join("");
 
@@ -1535,10 +1541,16 @@
     $("btnQuizZoom").classList.toggle("hidden", !zoomSrc);
     $("btnQuizEditCard").classList.toggle("hidden", !(canEdit && card));
 
-    if (!card) {
+    if (!card || !(card.w && card.w.length > 0)) {
       $("quizVisualWrap").classList.add("hidden");
-      $("quizQText").textContent = "Tanlangan filtr bo'yicha savollar qolmadi.";
-      $("quizOptsList").innerHTML = "";
+      $("quizQText").textContent = card
+        ? "📖 Bu og'zaki / javobsiz savollar bazasi — uni 🗂 Anki rejimida AI javob bilan yodlang!"
+        : "Tanlangan filtr bo'yicha savollar qolmadi.";
+      $("quizOptsList").innerHTML = card
+        ? `<button class="btn btn-primary" id="btnSwitchQuizToAnki">🗂 Anki Kartochka rejimiga o'tish</button>`
+        : "";
+      const swBtn = $("btnSwitchQuizToAnki");
+      if (swBtn) swBtn.addEventListener("click", () => setStudyMode("anki"));
       $("quizFeedbackBox").classList.add("hidden");
       $("quizExplainBox").innerHTML = "";
       $("btnQuizCheck").classList.add("hidden");
@@ -1684,9 +1696,15 @@
       openPayModal();
       return;
     }
-    const unlocked = activeDeckData.cards.filter(c => !c.locked && (selectedTopicId === 0 || c.topic_id === selectedTopicId));
+    const unlocked = activeDeckData.cards.filter(c => !c.locked && (c.w && c.w.length > 0) && (selectedTopicId === 0 || c.topic_id === selectedTopicId));
     if (!unlocked.length) {
-      openPayModal();
+      const hasAnyUnlocked = activeDeckData.cards.some(c => !c.locked && (selectedTopicId === 0 || c.topic_id === selectedTopicId));
+      if (hasAnyUnlocked) {
+        showToast("📖 Og'zaki / javobsiz savollar bazasini 🗂 Anki rejimida yodlang!");
+        setStudyMode("anki");
+      } else {
+        openPayModal();
+      }
       return;
     }
 
@@ -1897,6 +1915,7 @@
       return;
     }
     pendingUploadFile = null;
+    pendingScannedPdf = null;
     photoDrafts = [];
     $("inpBazaFile").value = "";
     $("inpRawBaza").value = "";
@@ -1904,7 +1923,8 @@
     $("inpPhotoCameraFile").value = "";
     $("inpDeckTitle").value = "";
     $("inpDeckSubject").value = "";
-    $("dropZoneLabel").textContent = ".docx yoki .txt faylni tanlang (yoki shu yerga tashlang)";
+    $("dropZoneLabel").textContent = ".docx, .pdf yoki .txt faylni tanlang (yoki shu yerga tashlang)";
+    $("pdfScanPromptBox").classList.add("hidden");
     $("upErr1").classList.add("hidden");
     $("upPhotoErr").classList.add("hidden");
     $("photoDraftsStatus").classList.add("hidden");
@@ -1918,9 +1938,12 @@
     if (!file) return;
     const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
     pendingUploadFile = { name: file.name, file };
+    pendingScannedPdf = null;
+    $("pdfScanPromptBox").classList.add("hidden");
+    $("upErr1").classList.add("hidden");
     $("dropZoneLabel").textContent = `✓ Tanlandi: ${file.name} (${sizeMb} MB)`;
     if (!$("inpDeckTitle").value) {
-      $("inpDeckTitle").value = file.name.replace(/\.(docx?|txt)$/i, "");
+      $("inpDeckTitle").value = file.name.replace(/\.(docx?|pdf|txt)$/i, "");
     }
   }
 
@@ -2190,14 +2213,297 @@
     });
   }
 
+  let _pdfJsLoadingPromise = null;
+  function ensurePdfJsLoaded() {
+    if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+    if (_pdfJsLoadingPromise) return _pdfJsLoadingPromise;
+    _pdfJsLoadingPromise = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+      s.async = true;
+      s.onload = () => {
+        if (window.pdfjsLib) {
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+            "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+          resolve(window.pdfjsLib);
+        } else {
+          reject(new Error("PDF.js yuklanmadi"));
+        }
+      };
+      s.onerror = () => reject(new Error("PDF.js CDN yuklanmadi"));
+      document.head.appendChild(s);
+    });
+    return _pdfJsLoadingPromise;
+  }
+
+  async function extractPdfStructuredInBrowser(file, btn) {
+    let pdfjsLib;
+    try {
+      btn.textContent = "⏳ PDF o'qish moduli yuklanmoqda...";
+      pdfjsLib = await ensurePdfJsLoaded();
+    } catch (cdnErr) {
+      // Fallback to server-side pypdf if CDN unreachable and file < 3.1 MB
+      if (file.size < 3.1 * 1024 * 1024) {
+        const b64 = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onerror = () => reject(new Error("PDF faylni o'qishda xatolik"));
+          r.onload = () => resolve(r.result);
+          r.readAsDataURL(file);
+        });
+        return { filename: file.name, content_base64: b64 };
+      }
+      throw new Error("Katta PDF o'qish uchun internet aloqasi kerak (PDF.js yuklanmadi).");
+    }
+
+    const buf = await file.arrayBuffer();
+    const pdfDoc = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+    const totalPages = pdfDoc.numPages;
+    const allLines = [];
+    let totalChars = 0;
+
+    // Track embedded images on text pages (for diagrams inside PDF test banks)
+    const opsRef = pdfjsLib.OPS || {};
+    const imgOpCodes = new Set(
+      [opsRef.paintImageXObject, opsRef.paintJpegXObject, opsRef.paintInlineImageXObject].filter(Boolean)
+    );
+    const seenHashCounts = new Map();
+    const pageImgUrls = new Map(); // pageNum -> [url]
+
+    for (let pNum = 1; pNum <= totalPages; pNum++) {
+      btn.textContent = `⏳ PDF o'qilmoqda: ${pNum} / ${totalPages} sahifa...`;
+      const page = await pdfDoc.getPage(pNum);
+      const tc = await page.getTextContent();
+      const rawItems = tc.items || [];
+
+      // Group text fragments into reading-order lines by Y coordinate
+      const lineBuckets = [];
+      for (const it of rawItems) {
+        const txt = String(it.str || "");
+        if (!txt) continue;
+        const x = (it.transform && it.transform[4]) || 0;
+        const y = (it.transform && it.transform[5]) || 0;
+        const w = it.width || 0;
+        let isBold = /bold|black|heavy|semibold|demi/i.test(String(it.fontName || ""));
+        if (!isBold && it.fontName && page.commonObjs && typeof page.commonObjs.has === "function" && page.commonObjs.has(it.fontName)) {
+          try {
+            const fObj = page.commonObjs.get(it.fontName);
+            if (fObj && /bold|black|heavy|semibold|demi/i.test(String(fObj.name || ""))) {
+              isBold = true;
+            }
+          } catch (e) {}
+        }
+
+        let bucket = null;
+        for (let bi = lineBuckets.length - 1; bi >= Math.max(0, lineBuckets.length - 5); bi--) {
+          if (Math.abs(lineBuckets[bi].y - y) <= 2.6) {
+            bucket = lineBuckets[bi];
+            break;
+          }
+        }
+        if (!bucket) {
+          bucket = { y, chunks: [] };
+          lineBuckets.push(bucket);
+        }
+        bucket.chunks.push({ x, w, txt, isBold });
+      }
+
+      lineBuckets.sort((a, b) => b.y - a.y);
+      let pageChars = 0;
+      const pageLines = [];
+
+      for (const b of lineBuckets) {
+        b.chunks.sort((a, c) => a.x - c.x);
+        let lineStr = "";
+        let totalCh = 0;
+        let boldCh = 0;
+        let prevEnd = null;
+        for (const ch of b.chunks) {
+          if (prevEnd !== null && ch.x - prevEnd > 2.2 && !lineStr.endsWith(" ") && !ch.txt.startsWith(" ")) {
+            lineStr += " ";
+          }
+          lineStr += ch.txt;
+          const cleanLen = ch.txt.trim().length;
+          totalCh += cleanLen;
+          if (ch.isBold) boldCh += cleanLen;
+          prevEnd = ch.x + ch.w;
+        }
+        const trimmed = lineStr.replace(/\s+/g, " ").trim();
+        if (!trimmed) continue;
+        pageChars += trimmed.length;
+        totalChars += trimmed.length;
+        pageLines.push({
+          text: trimmed,
+          bold: totalCh > 0 ? (boldCh / totalCh >= 0.6) : false,
+        });
+      }
+
+      // Check for meaningful diagram images on text-bearing PDF pages (skip huge textbooks > 120 pages for speed)
+      if (pageChars >= 40 && totalPages <= 120 && imgOpCodes.size > 0) {
+        try {
+          const opList = await page.getOperatorList();
+          const imgNames = [];
+          for (let oi = 0; oi < opList.fnArray.length; oi++) {
+            if (imgOpCodes.has(opList.fnArray[oi])) {
+              const args = opList.argsArray[oi];
+              const nm = args && args[0];
+              if (typeof nm === "string" && !imgNames.includes(nm)) imgNames.push(nm);
+            }
+          }
+          if (imgNames.length > 0 && imgNames.length <= 6) {
+            for (const nm of imgNames) {
+              if (!page.objs || !page.objs.has(nm)) continue;
+              const imgObj = page.objs.get(nm);
+              if (!imgObj || !imgObj.width || !imgObj.height) continue;
+              if (imgObj.width < 95 || imgObj.height < 95) continue;
+              if (imgObj.width / imgObj.height > 7 || imgObj.height / imgObj.width > 7) continue;
+
+              const cnv = document.createElement("canvas");
+              const scale = Math.min(1, 1100 / Math.max(imgObj.width, imgObj.height));
+              cnv.width = Math.max(1, Math.round(imgObj.width * scale));
+              cnv.height = Math.max(1, Math.round(imgObj.height * scale));
+              const ctx = cnv.getContext("2d");
+              if (imgObj.bitmap) {
+                ctx.drawImage(imgObj.bitmap, 0, 0, cnv.width, cnv.height);
+              } else if (imgObj.data) {
+                const tmpC = document.createElement("canvas");
+                tmpC.width = imgObj.width;
+                tmpC.height = imgObj.height;
+                const tmpCtx = tmpC.getContext("2d");
+                const imgData = tmpCtx.createImageData(imgObj.width, imgObj.height);
+                const src = imgObj.data;
+                if (src.length === imgObj.width * imgObj.height * 4) {
+                  imgData.data.set(src);
+                } else if (src.length === imgObj.width * imgObj.height * 3) {
+                  for (let s = 0, d = 0; s < src.length; s += 3, d += 4) {
+                    imgData.data[d] = src[s];
+                    imgData.data[d + 1] = src[s + 1];
+                    imgData.data[d + 2] = src[s + 2];
+                    imgData.data[d + 3] = 255;
+                  }
+                } else {
+                  continue;
+                }
+                tmpCtx.putImageData(imgData, 0, 0);
+                ctx.drawImage(tmpC, 0, 0, cnv.width, cnv.height);
+              } else {
+                continue;
+              }
+              const durl = cnv.toDataURL("image/jpeg", 0.8);
+              const sig = durl.slice(0, 120) + "_" + durl.length;
+              const seenCnt = (seenHashCounts.get(sig) || 0) + 1;
+              seenHashCounts.set(sig, seenCnt);
+              if (seenCnt > 5) continue; // skip repeated header/watermark logos
+
+              if (!pageImgUrls.has(sig)) {
+                const { data: upRes } = await api("/api/media/upload", {
+                  method: "POST",
+                  body: JSON.stringify({ data_url: durl }),
+                });
+                if (upRes.ok && upRes.media) pageImgUrls.set(sig, upRes.media.url);
+              }
+              const mediaUrl = pageImgUrls.get(sig);
+              if (mediaUrl) {
+                pageLines.unshift({ text: `[img:${mediaUrl}]`, bold: false, image_only: true });
+              }
+            }
+          }
+        } catch (imgErr) {}
+      }
+
+      for (const pl of pageLines) {
+        allLines.push(pl);
+      }
+    }
+
+    // If scanned / image-only PDF (like Kardiovaskular sistema.pdf), offer instant Page-to-Image Photo Studio import!
+    if (totalChars < 80) {
+      pendingScannedPdf = { pdfDoc, numPages: totalPages, name: file.name };
+      $("inpPdfFrom").value = "1";
+      $("inpPdfFrom").max = String(totalPages);
+      $("inpPdfTo").value = String(Math.min(15, totalPages));
+      $("inpPdfTo").max = String(totalPages);
+      $("pdfScanInfoText").innerHTML =
+        `📸 <b>Bu skanerlangan (rasmli) PDF ekan (${totalPages} sahifa)!</b><br>` +
+        `Matn qatlami yo'q — sahifalarni rasmga aylantirib <b>📸 Rasmli Test / AI Vision</b> studiyasiga o'tkazishimiz mumkin (bir martada 15–20 sahifagacha tavsiya):`;
+      $("pdfScanPromptBox").classList.remove("hidden");
+      return null;
+    }
+
+    btn.textContent = "⏳ Savollar va mavzular ajratilmoqda...";
+    const jsonStr = JSON.stringify(allLines);
+    const gz = await gzipStringToBase64(jsonStr);
+    if (gz) {
+      return { filename: file.name, pdf_lines_gz_b64: gz };
+    }
+    return { filename: file.name, pdf_lines: allLines };
+  }
+
+  async function importScannedPdfPagesToPhotoStudio() {
+    if (!pendingScannedPdf) return;
+    const { pdfDoc, numPages, name } = pendingScannedPdf;
+    const fromP = Math.max(1, Math.min(numPages, Number($("inpPdfFrom").value || 1)));
+    const toP = Math.max(fromP, Math.min(numPages, Number($("inpPdfTo").value || fromP)));
+    if (toP - fromP + 1 > 20) {
+      showToast("Telefon qotib qolmasligi uchun bir martada ko'pi bilan 20 ta sahifani tanlang.");
+      return;
+    }
+
+    const btn = $("btnConvertScannedPdf");
+    btn.disabled = true;
+    photoDrafts = [];
+
+    for (let p = fromP; p <= toP; p++) {
+      btn.textContent = `⏳ Sahifa rasmga o'tkazilmoqda: ${p} / ${toP}...`;
+      const page = await pdfDoc.getPage(p);
+      const vp0 = page.getViewport({ scale: 1 });
+      const targetScale = Math.min(1.8, 1250 / Math.max(vp0.width, vp0.height));
+      const vp = page.getViewport({ scale: Math.max(1.0, targetScale) });
+
+      const cnv = document.createElement("canvas");
+      cnv.width = Math.round(vp.width);
+      cnv.height = Math.round(vp.height);
+      const ctx = cnv.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, cnv.width, cnv.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+
+      const dataUrl = cnv.toDataURL("image/jpeg", 0.82);
+      photoDrafts.push({
+        id: "pd_pdf_" + p + "_" + Date.now(),
+        dataUrl,
+        mediaUrl: "",
+        q: `${name.replace(/\.pdf$/i, "")} — ${p}-sahifa bo'yicha savol:`,
+        cText: "",
+        wText: "",
+        x: null,
+        aiDone: false,
+      });
+    }
+
+    btn.disabled = false;
+    btn.textContent = "📸 Sahifalarni rasmga o'tkazish →";
+    $("pdfScanPromptBox").classList.add("hidden");
+    setUploadSourceTab("photo");
+    renderPhotoDraftsList();
+    const st = $("photoDraftsStatus");
+    st.classList.remove("hidden");
+    st.textContent = `✓ ${photoDrafts.length} ta PDF sahifasi rasmga o'tkazildi! '✨ Tanlangan rasmlarni AI bilan to'ldirish' tugmasini bosing.`;
+    showToast(`📸 ${photoDrafts.length} ta PDF sahifasi Rasmli Studiyaga o'tkazildi!`);
+  }
+
   async function buildPreviewPayloadForFile(fileObj, btn) {
     const fname = fileObj.name || "baza.txt";
     const f = fileObj.file;
     const isDocx = /\.docx$/i.test(fname);
+    const isPdf = /\.pdf$/i.test(fname);
     const isOldDoc = /\.doc$/i.test(fname);
 
     if (isOldDoc) {
       throw new Error("Eski Word (.doc) format aniqlandi! Word dasturida 'Сохранить как -> Документ Word (.docx)' qilib saqlab yuklang.");
+    }
+
+    if (isPdf) {
+      return await extractPdfStructuredInBrowser(f, btn);
     }
 
     if (!isDocx) {
@@ -2355,10 +2661,17 @@
     try {
       if (pendingUploadFile) {
         const filePart = await buildPreviewPayloadForFile(pendingUploadFile, btn);
+        if (!filePart) {
+          // Scanned PDF prompt shown cleanly inside modal
+          btn.disabled = false;
+          btn.textContent = "🔍 Tahlil qilish va Mavzularga ajratish →";
+          return;
+        }
         reqPayload = Object.assign({}, filePart, {
           topic_mode: $("selTopicMode").value,
           chunk_size: 30,
           assume_first: $("chkAssumeFirst").checked,
+          allow_open_questions: $("chkAllowOpen").checked,
         });
       } else {
         reqPayload = {
@@ -2367,6 +2680,7 @@
           topic_mode: $("selTopicMode").value,
           chunk_size: 30,
           assume_first: $("chkAssumeFirst").checked,
+          allow_open_questions: $("chkAllowOpen").checked,
         };
       }
     } catch (prepErr) {
@@ -2400,10 +2714,11 @@
       multi: data.stats.multi_answer,
       images: data.stats.with_images || 0,
       uniqueImages: data.stats.unique_images || 0,
+      openQa: data.stats.open_qa || 0,
     });
   }
 
-  function showUploadStep2Summary({ format, total, multi, images, uniqueImages }) {
+  function showUploadStep2Summary({ format, total, multi, images, uniqueImages, openQa }) {
     let imgChip = "";
     if (images > 0) {
       const dedupNote = (uniqueImages && uniqueImages < images)
@@ -2411,15 +2726,18 @@
         : "";
       imgChip = ` · <b style="color:var(--sky)">🖼 ${images} tasi rasmli${dedupNote}</b>`;
     }
+    const openChip = openQa > 0
+      ? ` · <b style="color:var(--amber)">📖 ${openQa} ta og'zaki savol (Anki + AI javob)</b>`
+      : ` (<b>${multi} tasi</b> ko'p javobli)`;
     $("upPreviewSummary").innerHTML = `
       <b>✓ Muvaffaqiyatli tayyorlandi!</b> Format: <b>${esc(format)}</b> ·
-      Jami <b>${total} ta</b> savol (<b>${multi} tasi</b> ko'p javobli${imgChip}) ·
+      Jami <b>${total} ta</b> savol${openChip}${imgChip} ·
       <b>${previewTopicsPayload.length} ta</b> mavzuga ajratildi.
     `;
 
     if (!$("inpDeckTitle").value) {
       $("inpDeckTitle").value = pendingUploadFile
-        ? pendingUploadFile.name.replace(/\.(docx|txt)$/i, "")
+        ? pendingUploadFile.name.replace(/\.(docx?|pdf|txt)$/i, "")
         : (images > 0 ? "Rasmli test bazam" : "Mening yangi bazam");
     }
     $("admPublicToggleWrap").classList.toggle("hidden", !(currentUser && currentUser.is_admin));
@@ -3340,6 +3658,7 @@
   $("btnContinuePhotoDeck").addEventListener("click", finalizePhotoStudioToStep2);
 
   $("btnAnalyzeBaza").addEventListener("click", analyzeUploadedBaza);
+  $("btnConvertScannedPdf").addEventListener("click", importScannedPdfPagesToPhotoStudio);
   $("btnBackStep1").addEventListener("click", () => {
     $("uploadSourceTabs").classList.remove("hidden");
     setUploadSourceTab(uploadSourceTab);

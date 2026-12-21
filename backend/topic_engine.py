@@ -310,7 +310,7 @@ def categorize_cards_into_topics(
                 distinct_sections.append(sec)
             sec_groups[sec].append(c)
 
-    if len(distinct_sections) >= 2 and sum(len(v) for v in sec_groups.values()) >= n * 0.8:
+    if len(distinct_sections) >= 2 and sum(len(v) for v in sec_groups.values()) >= n * 0.6:
         topics = []
         unassigned = [c for c in cards if not (c.get("section") or "").strip()]
         if unassigned:

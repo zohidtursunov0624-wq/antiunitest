@@ -25,7 +25,7 @@ SECTION_HEADER_RE = re.compile(
 
 QUESTION_NUM_RE = re.compile(r"^\s*(\d{1,4})\s*[.)]\s+(.+)$")
 OPTION_LETTER_RE = re.compile(r"^\s*([+*#✓✔]?\s*)([A-Ha-hА-Еа-е])\s*[.)]\s*(.*)$")
-UNLETTERED_MARKED_OPT_RE = re.compile(r"^\s*([+*✓✔-])\s*(.+)$")
+UNLETTERED_MARKED_OPT_RE = re.compile(r"^\s*(?:([+*✓✔])|-(?!>))\s*(.+)$")
 INLINE_ANSWER_RE = re.compile(
     r"^\s*(?:ANSWER|JAVOB(?:LAR)?|ОТВЕТ|TO['’`]?G['’`]?RI\s*JAVOB)\s*[:=-]\s*([A-Ha-hА-Еа-е0-9,\s]+)$",
     re.IGNORECASE,
@@ -291,6 +291,87 @@ def extract_txt_lines(text_content: str) -> List[Dict[str, Any]]:
     return lines
 
 
+def extract_pdf_prebuilt_lines(pdf_lines: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Normalizes pre-parsed PDF lines extracted in-browser via PDF.js
+    (preserving bold/color/heading/image tokens without uploading huge PDFs).
+    """
+    lines: List[Dict[str, Any]] = []
+    for item in pdf_lines or []:
+        if not isinstance(item, dict):
+            continue
+        s = str(item.get("text") or "").strip()
+        if not s:
+            continue
+        lines.append(
+            {
+                "text": s,
+                "bold": bool(item.get("bold")),
+                "highlight": bool(item.get("highlight")),
+                "color": bool(item.get("color")),
+                "underline": bool(item.get("underline")),
+                "heading": bool(item.get("heading")),
+                "image_only": bool(item.get("image_only") or ONLY_IMG_TOKENS_RE.match(s)),
+            }
+        )
+    return lines
+
+
+def extract_pdf_lines(file_bytes: bytes, image_saver: Optional[ImageSaverFn] = None) -> List[Dict[str, Any]]:
+    """
+    Server-side PDF fallback using pypdf: extracts text lines per page and reasonable embedded images.
+    """
+    import pypdf
+
+    reader = pypdf.PdfReader(io.BytesIO(file_bytes))
+    page_texts = [page.extract_text() or "" for page in reader.pages]
+    if sum(len(t.strip()) for t in page_texts) < 40:
+        # Scanned / image-only PDF: return empty so caller prompts Photo Studio / AI Vision mode
+        return []
+
+    lines: List[Dict[str, Any]] = []
+    for page, page_text in zip(reader.pages, page_texts):
+        for raw in page_text.splitlines():
+            s = raw.strip()
+            if not s:
+                continue
+            lines.append(
+                {
+                    "text": s,
+                    "bold": False,
+                    "highlight": False,
+                    "color": False,
+                    "underline": False,
+                    "heading": False,
+                    "image_only": False,
+                }
+            )
+        if image_saver:
+            try:
+                for img_obj in page.images:
+                    raw_img = getattr(img_obj, "data", b"") or b""
+                    if len(raw_img) < 1500:
+                        continue
+                    name = (getattr(img_obj, "name", "") or "img.png").lower()
+                    mime, _ = mimetypes.guess_type(name)
+                    url = image_saver(raw_img, mime or "image/png") or ""
+                    if url:
+                        lines.append(
+                            {
+                                "text": f"[img:{url}]",
+                                "bold": False,
+                                "highlight": False,
+                                "color": False,
+                                "underline": False,
+                                "heading": False,
+                                "image_only": True,
+                            }
+                        )
+            except Exception:
+                pass
+    return lines
+
+
 def _is_bold_section_title(item: Dict[str, Any], cur: Optional[Dict[str, Any]]) -> bool:
     """
     Detects standalone bold topic headers in Word documents (e.g. 'Фундал без', 'Нефрон', 'Эритропоэз')
@@ -427,10 +508,20 @@ def _parse_hash_or_qmark_plus_minus(
                 pending_img_tokens = []
             cur = {"q": q_clean, "opts": [], "section": current_section}
         elif cur is not None:
-            if pending_img_tokens and cur["opts"]:
-                cur["opts"][-1] = dict(cur["opts"][-1], text=(cur["opts"][-1]["text"] + " " + " ".join(pending_img_tokens)).strip())
-                pending_img_tokens = []
-            cur["opts"].append(item)
+            is_opt_line = t.startswith(("+", "-", "*")) or bool(
+                OPTION_LETTER_RE.match(t)
+                or item.get("bold")
+                or item.get("highlight")
+                or item.get("color")
+                or item.get("underline")
+            )
+            if not cur["opts"] and not is_opt_line:
+                cur["q"] = (cur["q"] + " " + t).strip()
+            else:
+                if pending_img_tokens and cur["opts"]:
+                    cur["opts"][-1] = dict(cur["opts"][-1], text=(cur["opts"][-1]["text"] + " " + " ".join(pending_img_tokens)).strip())
+                    pending_img_tokens = []
+                cur["opts"].append(item)
 
     if pending_img_tokens and cur is not None:
         if not cur["opts"]:
@@ -722,6 +813,95 @@ def _parse_numbered_or_lettered(
     return None
 
 
+def _parse_open_questions(
+    lines: List[Dict[str, Any]], allow_numbered_open: bool = False
+) -> Optional[Tuple[str, List[Dict[str, Any]]]]:
+    """
+    Parses question-only ("Qayta topshirish" / "Og'zaki imtihon") PDF/Word/TXT lists
+    where each item starts with `#` (e.g. `#1. Moddalar...` or `#Uglevod...`) or `1. ...?`
+    and has no multiple-choice options. Turns them into Anki + AI-answerable flashcards.
+    """
+    hash_count = sum(1 for it in lines if it["text"].startswith("#") and len(it["text"]) > 3)
+    num_q_count = sum(1 for it in lines if QUESTION_NUM_RE.match(it["text"]))
+    if hash_count < 3 and not (allow_numbered_open and num_q_count >= 3):
+        return None
+
+    cards: List[Dict[str, Any]] = []
+    current_section = ""
+    cur: Optional[Dict[str, Any]] = None
+    pending_imgs: List[str] = []
+
+    def _flush() -> None:
+        nonlocal cur
+        if cur and len(cur["q"].strip()) >= 5:
+            cards.append(
+                {
+                    "q": cur["q"].strip(),
+                    "c": ["💡 Og'zaki / Qayta topshirish savoli — pastdagi AI javob va yodlash logikasini ko'ring"],
+                    "w": [],
+                    "section": cur["section"],
+                }
+            )
+        cur = None
+
+    for item in lines:
+        t = item["text"].strip()
+        if not t:
+            continue
+        if item.get("image_only") or ONLY_IMG_TOKENS_RE.match(t):
+            if cur is not None:
+                cur["q"] = (cur["q"] + " " + t).strip()
+            else:
+                pending_imgs.append(t)
+            continue
+
+        # Skip pure page numbers like "1", "2", "14 / 64"
+        if re.match(r"^\d{1,4}(?:\s*/\s*\d{1,4})?$", t):
+            continue
+
+        if (
+            item["heading"]
+            or SECTION_HEADER_RE.match(t)
+            or (
+                item.get("bold")
+                and len(t) <= 95
+                and not t.startswith("#")
+                and not QUESTION_NUM_RE.match(t)
+                and not t.endswith(("?", ";"))
+            )
+        ) and not t.startswith("#"):
+            _flush()
+            current_section = t.strip(": ")
+            continue
+
+        if t.startswith("#"):
+            _flush()
+            q_clean = re.sub(r"^#+\s*(?:\d{1,4}\s*[.)]\s*)?", "", t).strip()
+            if pending_imgs:
+                q_clean = (q_clean + " " + " ".join(pending_imgs)).strip()
+                pending_imgs = []
+            cur = {"q": q_clean, "section": current_section}
+            continue
+
+        qm = QUESTION_NUM_RE.match(t) if (allow_numbered_open or hash_count >= 50) else None
+        if qm:
+            _flush()
+            q_clean = qm.group(2).strip()
+            if pending_imgs:
+                q_clean = (q_clean + " " + " ".join(pending_imgs)).strip()
+                pending_imgs = []
+            cur = {"q": q_clean, "section": current_section}
+            continue
+
+        if cur is not None:
+            cur["q"] = (cur["q"] + " " + t).strip()
+
+    _flush()
+    if len(cards) >= 3:
+        return "Og'zaki / Qayta topshirish savollari (Anki + AI)", cards
+    return None
+
+
 def _normalize_card_images(cards: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], int, int]:
     """
     1) Promotes `[img:/api/media/ID]` from question text into `card['img']`.
@@ -769,21 +949,29 @@ def parse_baza(
     file_bytes: Optional[bytes] = None,
     raw_text: Optional[str] = None,
     assume_first_if_unmarked: bool = False,
+    allow_open_questions: bool = False,
     image_saver: Optional[ImageSaverFn] = None,
     document_xml: Optional[bytes] = None,
     rels_xml: Optional[bytes] = None,
     media_map: Optional[Dict[str, str]] = None,
+    pdf_lines: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     fname_lower = (filename or "baza.txt").lower()
     lines: List[Dict[str, Any]] = []
     joined_text = ""
 
     try:
-        if document_xml:
+        if pdf_lines is not None:
+            lines = extract_pdf_prebuilt_lines(pdf_lines)
+            joined_text = "\n".join(l["text"] for l in lines)
+        elif document_xml:
             lines = extract_docx_xml_lines(document_xml, rels_xml=rels_xml, media_map=media_map)
             joined_text = "\n".join(l["text"] for l in lines)
         elif file_bytes and fname_lower.endswith(".docx"):
             lines = extract_docx_lines(file_bytes, image_saver=image_saver)
+            joined_text = "\n".join(l["text"] for l in lines)
+        elif file_bytes and fname_lower.endswith(".pdf"):
+            lines = extract_pdf_lines(file_bytes, image_saver=image_saver)
             joined_text = "\n".join(l["text"] for l in lines)
         elif file_bytes and fname_lower.endswith(".doc"):
             return {
@@ -809,8 +997,14 @@ def parse_baza(
     except Exception as exc:
         return {"ok": False, "error": f"Faylni o'qishda xatolik: {exc}"}
 
-    if not lines:
-        return {"ok": False, "error": "Fayl ichida matn topilmadi."}
+    if not lines or all(l.get("image_only") for l in lines):
+        return {
+            "ok": False,
+            "error": "Fayl ichidan o'qiladigan matn topilmadi. Agar bu skanerlangan (rasmli) PDF bo'lsa, '📸 Rasmli Test / Skrinshot' rejimidan foydalaning.",
+        }
+
+    q_hash_count = sum(1 for l in lines if l["text"].startswith("#") or l["text"].startswith("?"))
+    q_num_count = sum(1 for l in lines if QUESTION_NUM_RE.match(l["text"]))
 
     res = _parse_hemis_blocks(joined_text)
     if not res:
@@ -818,13 +1012,25 @@ def parse_baza(
     if not res:
         res = _parse_numbered_or_lettered(lines, assume_first_if_unmarked=assume_first_if_unmarked)
 
+    # Guard against 1-2 stray `+`/`-` chemical reaction lines hijacking a 100+ question Open/Qayta-topshirish bank!
+    if res and (q_hash_count >= 10 or (allow_open_questions and q_num_count >= 10)):
+        found_cnt = len(res[1])
+        expected_min = max(3, int(max(q_hash_count, q_num_count if allow_open_questions else 0) * 0.12))
+        if found_cnt < expected_min:
+            open_res = _parse_open_questions(lines, allow_numbered_open=allow_open_questions)
+            if open_res and len(open_res[1]) >= max(10, found_cnt * 4):
+                res = open_res
+
+    if not res:
+        res = _parse_open_questions(lines, allow_numbered_open=allow_open_questions)
+
     if not res:
         return {
             "ok": False,
             "error": (
                 "To'g'ri javoblar belgilangan savollar topilmadi. "
-                "Faylda to'g'ri javoblar (+, #, *, qalin shrift, rangli yozuv yoki javoblar kaliti) belgilanganligini tekshiring "
-                "yoki 'Belgisiz xom baza (1-variantlar to'g'ri)' belgisini yoqing."
+                "Faylda to'g'ri javoblar (+, #, *, qalin shrift, rangli yozuv yoki javoblar kaliti) belgilanganligini tekshiring, "
+                "yoki 'Belgisiz xom baza (1-variantlar to'g'ri)' / 'Og'zaki (javobsiz) savollar' belgisini yoqing."
             ),
         }
 
@@ -833,6 +1039,7 @@ def parse_baza(
     if img_count > 0:
         fmt_name = f"{fmt_name} + {img_count} rasmli ({uniq_imgs} noyob rasm)"
     multi_count = sum(1 for c in cards if len(c["c"]) > 1)
+    open_count = sum(1 for c in cards if not c.get("w"))
     return {
         "ok": True,
         "format": fmt_name,
@@ -843,5 +1050,6 @@ def parse_baza(
             "single_answer": len(cards) - multi_count,
             "with_images": img_count,
             "unique_images": uniq_imgs,
+            "open_qa": open_count,
         },
     }
