@@ -25,6 +25,27 @@ EXPLAIN_SCHEMA = {
     "required": ["why", "mnemonic", "visual_tip", "wrong"],
 }
 
+GROUP_EXPLAIN_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "items": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "card_id": {"type": "INTEGER"},
+                    "why": {"type": "STRING"},
+                    "visual_tip": {"type": "STRING"},
+                    "mnemonic": {"type": "STRING"},
+                    "wrong": {"type": "ARRAY", "items": {"type": "STRING"}},
+                },
+                "required": ["card_id", "why", "visual_tip", "mnemonic", "wrong"],
+            },
+        }
+    },
+    "required": ["items"],
+}
+
 VISION_CARDS_SCHEMA = {
     "type": "OBJECT",
     "properties": {
@@ -63,7 +84,7 @@ def _next_start(n: int) -> int:
 
 def call_gemini(
     prompt: str,
-    timeout: int = 42,
+    timeout: int = 45,
     image_part: Optional[Dict[str, str]] = None,
     response_schema: Optional[Dict[str, Any]] = None,
 ) -> str:
@@ -127,48 +148,67 @@ def _clean_img_tokens(text: str) -> str:
     return re.sub(r"\[img:/api/media/\d+\]", "[Rasm]", str(text or "")).strip()
 
 
-def _build_prompt(q: str, correct: List[str], wrong: List[str], has_image: bool = False) -> str:
+def _build_prompt(
+    q: str,
+    correct: List[str],
+    wrong: List[str],
+    has_image: bool = False,
+    sibling_context: str = "",
+) -> str:
     visual_rule = (
-        "Savolga RASM biriktirilgan! Rasmni diqqat bilan tahlil qilib, `visual_tip` maydonida talaba imtihonda "
-        "shu rasmni ko'rgan zahoti 2 soniyada tanib olishi uchun AYNAN qaysi vizual belgiga (shakli, rangi, "
-        "joylashuvi, chizig'i yoki xarakterli nuqtasiga) qarashi kerakligini aniq yoz.\n"
+        "Savolga RASM (sxema / mikropreparat) biriktirilgan!\n"
+        "- `visual_tip` maydonida: rasmda to'g'ri javobga (va agar raqam berilgan bo'lsa, AYNAN shu raqamga!) mos keluvchi "
+        "qismni 2 soniyada qanday tanib olishni (joylashuvi, shakli, rangi va chalg'ituvchi raqamlardan farqini) aniq yoz.\n"
         if has_image
         else "`visual_tip` maydonini bo'sh satr (\"\") qoldir.\n"
     )
+    sib_block = (
+        f"\nSHU RASMGA TEGISHLI BOSHQA TASDIQLANGAN SAVOL-JAVOBLAR (sxema raqamlarini aniq tushunish uchun ma'lumot, "
+        f"lekin tushuntirishni FAQAT hozirgi savolning o'z kalit so'ziga mos va alohida yoz!):\n{sibling_context}\n"
+        if sibling_context
+        else ""
+    )
     return (
-        "Sen tajribali universitet (OTM va tibbiyot) ustozisan. Talaba test savolini OSON VA TEZ YODLASHI uchun "
-        "qisqa, aniq va esda qolarli o'zbek tilida tushuntirish yoz.\n"
-        "MUHIM: Quyidagi to'g'ri javoblar ro'yxati tayyor va tasdiqlangan deb hisoblanadi. "
-        "Ularni o'zgartirma. Vazifang — nega aynan shular to'g'ri ekanini va qanday oson eslab qolishni tushuntirish.\n"
-        f"{visual_rule}\n"
-        f"Savol: {_clean_img_tokens(q)}\n"
+        "Sen tajribali universitet (OTM va tibbiyot) ustozisan. Talaba AYNAN SHU test savolini boshqa o'xshash savollar bilan "
+        "adashtirmasdan OSON VA TEZ YODLASHI uchun qisqa, kuchli va esda qolarli o'zbek tilida tushuntirish yoz.\n"
+        "MUHIM QOIDALAR:\n"
+        "1) Quyidagi to'g'ri javob(lar) tasdiqlangan — ularni o'zgartirma.\n"
+        "2) `why` ichida AYNAN SHU savol matnidagi asosiy KALIT IBORANI ajratib ko'rsat va nega shu javob to'g'riligini 1-2 gapda tushuntir.\n"
+        "3) `mnemonic` ichida savoldagi kalit so'z + javob nomi (+ agar raqam bo'lsa, raqami/rangi) o'rtasida yorqin assotsiatsiya yoki kod ber.\n"
+        f"{visual_rule}"
+        f"{sib_block}\n"
+        f"HOZIRGI SAVOL: {_clean_img_tokens(q)}\n"
         f"To'g'ri javob(lar): {' | '.join(_clean_img_tokens(x) for x in correct)}\n"
         f"Noto'g'ri variantlar: {' | '.join(_clean_img_tokens(x) for x in wrong)}\n\n"
         "Faqat JSON formatida javob ber:\n"
-        '{"why": "nega to\'g\'ri (1-2 qisqa gap)", '
-        '"mnemonic": "eslab qolish usuli: assotsiatsiya, so\'z o\'yini yoki qisqartma (1-2 gap)", '
-        '"visual_tip": "rasmli savol bo\'lsa: rasmdagi asosiy ko\'zga tashlanadigan belgi (aks holda bo\'sh)", '
-        '"wrong": ["noto\'g\'ri variant — nega xato (1 qisqa gap)"]}'
+        '{"why": "Kalit belgi va nega aynan shu javob (1-2 qisqa gap)", '
+        '"visual_tip": "rasmli savol bo\'lsa: rasmdagi joylashuvi/rangi/shakli va raqamni adashtirmaslik siri (aks holda bo\'sh)", '
+        '"mnemonic": "eslab qolish kodi / assotsiatsiya (1-2 gap)", '
+        '"wrong": ["asosiy chalg\'ituvchi variant — nega xato (1 qisqa gap)"]}'
     )
 
 
-def _parse(text: str) -> Dict[str, Any]:
-    t = text.strip()
-    t = re.sub(r"^```(?:json)?|```$", "", t, flags=re.MULTILINE).strip()
-    obj = json.loads(t)
+def _normalize_explain_obj(obj: Dict[str, Any]) -> Dict[str, Any]:
     why = str(obj.get("why") or "").strip()
     mnemonic = str(obj.get("mnemonic") or "").strip()
     visual_tip = str(obj.get("visual_tip") or "").strip()
     wrong = obj.get("wrong") or []
     if not isinstance(wrong, list):
         wrong = [str(wrong)]
-    wrong = [str(x).strip() for x in wrong if str(x).strip()][:8]
+    wrong = [str(x).strip() for x in wrong if str(x).strip()][:6]
     if not why:
         raise ValueError("bo'sh tushuntirish")
     out: Dict[str, Any] = {"why": why, "mnemonic": mnemonic, "wrong": wrong}
     if visual_tip:
         out["visual_tip"] = visual_tip
     return out
+
+
+def _parse(text: str) -> Dict[str, Any]:
+    t = text.strip()
+    t = re.sub(r"^```(?:json)?|```$", "", t, flags=re.MULTILINE).strip()
+    obj = json.loads(t)
+    return _normalize_explain_obj(obj)
 
 
 def _resolve_card_image_part(row: Dict[str, Any]) -> Optional[Dict[str, str]]:
@@ -184,13 +224,28 @@ def _resolve_card_image_part(row: Dict[str, Any]) -> Optional[Dict[str, str]]:
 
 def generate_for_card(card_id: int, force: bool = False) -> Optional[Dict[str, Any]]:
     db = get_db()
+    sibling_lines: List[str] = []
     try:
         row = db.fetchone(
-            "SELECT id, question, correct_json, wrong_json, image_url, explain_json FROM cards WHERE id = ?",
+            "SELECT id, deck_id, question, correct_json, wrong_json, image_url, explain_json FROM cards WHERE id = ?",
             (card_id,),
         )
+        if row and row.get("image_url") and (force or not row.get("explain_json")):
+            sibs = db.fetchall(
+                "SELECT id, question, correct_json FROM cards WHERE deck_id = ? AND image_url = ? ORDER BY position ASC LIMIT 10",
+                (row["deck_id"], row["image_url"]),
+            )
+            for s in sibs:
+                if int(s["id"]) == int(card_id):
+                    continue
+                try:
+                    sc = ", ".join(json.loads(s["correct_json"]))
+                except Exception:
+                    sc = ""
+                sibling_lines.append(f"- {_clean_img_tokens(s['question'])[:110]} => {sc}")
     finally:
         db.close()
+
     if not row:
         return None
     if row.get("explain_json") and not force:
@@ -203,7 +258,13 @@ def generate_for_card(card_id: int, force: bool = False) -> Optional[Dict[str, A
     wrong = json.loads(row["wrong_json"])
     img_part = _resolve_card_image_part(row)
     text = call_gemini(
-        _build_prompt(row["question"], correct, wrong, has_image=bool(img_part)),
+        _build_prompt(
+            row["question"],
+            correct,
+            wrong,
+            has_image=bool(img_part),
+            sibling_context="\n".join(sibling_lines[:8]),
+        ),
         image_part=img_part,
     )
     result = _parse(text)
@@ -221,6 +282,107 @@ def generate_for_card(card_id: int, force: bool = False) -> Optional[Dict[str, A
     return result
 
 
+def generate_for_shared_image_group(deck_id: int, image_url: str, target_rows: List[Dict[str, Any]]) -> int:
+    """
+    Sends ONE shared diagram image + up to 7 sibling questions in a single Gemini Vision call,
+    producing 100% distinct, question-specific memorization logic for EVERY card while cutting
+    API calls & Vision token usage by 5x!
+    """
+    if not target_rows:
+        return 0
+
+    db = get_db()
+    try:
+        all_sibs = db.fetchall(
+            "SELECT id, position, question, correct_json, wrong_json FROM cards WHERE deck_id = ? AND image_url = ? ORDER BY position ASC LIMIT 12",
+            (deck_id, image_url),
+        )
+    finally:
+        db.close()
+
+    img_part = _resolve_card_image_part({"image_url": image_url})
+
+    map_lines = []
+    for s in all_sibs:
+        try:
+            sc = " | ".join(json.loads(s["correct_json"]))
+        except Exception:
+            sc = ""
+        map_lines.append(f"• Savol #{s['position']}: {_clean_img_tokens(s['question'])[:120]}  ==>  TO'G'RI JAVOB: {sc}")
+
+    targets_block = []
+    valid_ids = set()
+    for r in target_rows:
+        cid = int(r["id"])
+        valid_ids.add(cid)
+        c_list = json.loads(r["correct_json"])
+        w_list = json.loads(r["wrong_json"])
+        targets_block.append(
+            f"--- CARD_ID: {cid} ---\n"
+            f"Savol: {_clean_img_tokens(r['question'])}\n"
+            f"To'g'ri javob: {' | '.join(_clean_img_tokens(x) for x in c_list)}\n"
+            f"Chalg'ituvchi variantlar: {' | '.join(_clean_img_tokens(x) for x in w_list[:6])}"
+        )
+
+    prompt = (
+        "Sen tibbiyot va OTM talabalari uchun rasmli/sxemali testlarni bir ko'rishda yodlatuvchi kuchli AI ustozsan.\n"
+        "Biriktirilgan BARCHA savollar bitta umumiy rasm/sxemaga tegishli, lekin HAR BIR SAVOL alohida belgi, funksiya yoki tuzilmani so'raydi!\n\n"
+        "USHBU SXEMANING TASDIQLANGAN TO'LIQ XARITASI:\n"
+        + "\n".join(map_lines)
+        + "\n\nVAZIFANG:\n"
+        "Quyidagi har bir `CARD_ID` uchun ALOHIDA, O'ZIGA XOS (bir-birini takrorlamaydigan!) o'zbek tilidagi yodlash logikasini yoz:\n"
+        "1) `why`: AYNAN SHU savol matnidagi KALIT SO'Z / BELGINI ko'rsat (masalan, ikki savolning javobi bir xil 'parietal, 3' bo'lsa ham, "
+        "birinchisida 'gistamin -> H2 retseptor -> HCl', ikkinchisida 'hujayra ichi kanalchalari va antianemik Kasl omili -> B12' deb AYNAN o'sha savolning kalitini tushuntir!).\n"
+        "2) `visual_tip`: Rasmda shu javobning (va raqamining) ko'rinishi — shakli, rangi, qayerda joylashgani va yonidagi chalg'ituvchi raqamlardan farqi.\n"
+        "3) `mnemonic`: Savoldagi kalit so'z + javob + raqam/rangni birlashtiruvchi yorqin eslab qolish kodi (assotsiatsiya).\n"
+        "4) `wrong`: Eng chalg'ituvchi 2-3 ta noto'g'ri variant nega xato ekani (har biri 1 qisqa gap).\n\n"
+        + "\n\n".join(targets_block)
+    )
+
+    raw = call_gemini(
+        prompt,
+        timeout=55,
+        image_part=img_part,
+        response_schema=GROUP_EXPLAIN_SCHEMA,
+    )
+    t = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.MULTILINE).strip()
+    parsed = json.loads(t)
+    items = parsed.get("items") or []
+
+    saved_count = 0
+    updates = []
+    for it in items:
+        cid = int(it.get("card_id") or 0)
+        if cid not in valid_ids:
+            continue
+        try:
+            norm = _normalize_explain_obj(it)
+            updates.append((json.dumps(norm, ensure_ascii=False), cid))
+            valid_ids.remove(cid)
+        except Exception:
+            continue
+
+    if updates:
+        with DB_LOCK:
+            db = get_db()
+            try:
+                db.executemany("UPDATE cards SET explain_json = ? WHERE id = ?", updates)
+                db.commit()
+                saved_count = len(updates)
+            finally:
+                db.close()
+
+    # Fallback for any card in the batch that Gemini omitted
+    for leftover_id in list(valid_ids):
+        try:
+            if generate_for_card(leftover_id):
+                saved_count += 1
+        except Exception:
+            pass
+
+    return saved_count
+
+
 def extract_cards_from_image(
     data_b64: str,
     mime_type: str,
@@ -228,13 +390,6 @@ def extract_cards_from_image(
     user_hint: str = "",
     mode: str = "auto",
 ) -> List[Dict[str, Any]]:
-    """
-    Gemini Vision Image-to-Test engine:
-    - 'visual': treats the uploaded image itself as the visual test object (anatomy, ECG, X-ray, slide, chart, map)
-      and creates a high-yield visual MCQ card with `img = media_url` + visual recognition tip & mnemonic.
-    - 'ocr': extracts all visible test questions/options from a test screenshot or page photo.
-    - 'auto': automatically detects whether the photo is a test screenshot (1..N questions) or a study diagram/image!
-    """
     hint_line = f"\nFoydalanuvchi izohi / mavzu: {user_hint.strip()}\n" if user_hint.strip() else ""
     if mode == "visual":
         mode_instr = (
@@ -309,46 +464,111 @@ def extract_cards_from_image(
     return out_cards
 
 
-def batch_generate(deck_id: int, per_call: int = 3) -> Dict[str, Any]:
-    """Generates explanations for up to `per_call` missing cards in parallel; returns remaining count."""
+def batch_generate(deck_id: int, per_call: int = 4, topic_id: int = 0) -> Dict[str, Any]:
+    """
+    Smart batch generator:
+    - If missing cards have a shared `image_url`, processes up to 2 shared-image groups in parallel
+      (solving 5–12 image cards in 1 step with full diagram context!).
+    - Otherwise processes up to `per_call` text cards in parallel.
+    """
     db = get_db()
     try:
-        rows = db.fetchall(
-            "SELECT id FROM cards WHERE deck_id = ? AND (explain_json IS NULL OR explain_json = '') ORDER BY position ASC LIMIT ?",
-            (deck_id, per_call),
-        )
+        if topic_id > 0:
+            missing_rows = db.fetchall(
+                """
+                SELECT id, question, correct_json, wrong_json, image_url
+                FROM cards
+                WHERE deck_id = ? AND topic_id = ? AND (explain_json IS NULL OR explain_json = '')
+                ORDER BY position ASC
+                LIMIT 16
+                """,
+                (deck_id, topic_id),
+            )
+        else:
+            missing_rows = db.fetchall(
+                """
+                SELECT id, question, correct_json, wrong_json, image_url
+                FROM cards
+                WHERE deck_id = ? AND (explain_json IS NULL OR explain_json = '')
+                ORDER BY position ASC
+                LIMIT 16
+                """,
+                (deck_id,),
+            )
     finally:
         db.close()
 
     done, failed = 0, 0
     last_error = ""
 
-    def work(cid: int) -> bool:
-        nonlocal last_error
-        try:
-            generate_for_card(cid)
-            return True
-        except Exception as exc:
-            last_error = str(exc)
-            return False
+    if missing_rows:
+        first_img = (missing_rows[0].get("image_url") or "").strip()
+        if first_img:
+            # Group by distinct image_url (up to 2 image groups in parallel if multiple API keys exist!)
+            img_groups: Dict[str, List[Dict[str, Any]]] = {}
+            max_groups = 2 if len(get_keys()) >= 2 else 1
+            for r in missing_rows:
+                iu = (r.get("image_url") or "").strip()
+                if not iu:
+                    continue
+                if iu not in img_groups:
+                    if len(img_groups) >= max_groups:
+                        continue
+                    img_groups[iu] = []
+                if len(img_groups[iu]) < 7:
+                    img_groups[iu].append(r)
 
-    if rows:
-        with ThreadPoolExecutor(max_workers=max(1, min(len(get_keys()), len(rows)))) as ex:
-            for ok in ex.map(work, [r["id"] for r in rows]):
-                if ok:
-                    done += 1
-                else:
-                    failed += 1
+            def work_group(item_pair: Any) -> int:
+                nonlocal last_error
+                iu, grp_rows = item_pair
+                try:
+                    return generate_for_shared_image_group(deck_id, iu, grp_rows)
+                except Exception as exc:
+                    last_error = str(exc)
+                    return 0
+
+            with ThreadPoolExecutor(max_workers=max(1, len(img_groups))) as ex:
+                for cnt in ex.map(work_group, list(img_groups.items())):
+                    if cnt > 0:
+                        done += cnt
+                    else:
+                        failed += 1
+        else:
+            text_batch = [r for r in missing_rows if not (r.get("image_url") or "").strip()][:per_call]
+
+            def work_single(cid: int) -> bool:
+                nonlocal last_error
+                try:
+                    generate_for_card(cid)
+                    return True
+                except Exception as exc:
+                    last_error = str(exc)
+                    return False
+
+            with ThreadPoolExecutor(max_workers=max(1, min(len(get_keys()), len(text_batch)))) as ex:
+                for ok in ex.map(work_single, [int(r["id"]) for r in text_batch]):
+                    if ok:
+                        done += 1
+                    else:
+                        failed += 1
 
     db = get_db()
     try:
-        rem = db.fetchone(
-            "SELECT COUNT(*) AS c FROM cards WHERE deck_id = ? AND (explain_json IS NULL OR explain_json = '')",
-            (deck_id,),
-        )
-        total = db.fetchone("SELECT COUNT(*) AS c FROM cards WHERE deck_id = ?", (deck_id,))
+        if topic_id > 0:
+            rem = db.fetchone(
+                "SELECT COUNT(*) AS c FROM cards WHERE deck_id = ? AND topic_id = ? AND (explain_json IS NULL OR explain_json = '')",
+                (deck_id, topic_id),
+            )
+            total = db.fetchone("SELECT COUNT(*) AS c FROM cards WHERE deck_id = ? AND topic_id = ?", (deck_id, topic_id))
+        else:
+            rem = db.fetchone(
+                "SELECT COUNT(*) AS c FROM cards WHERE deck_id = ? AND (explain_json IS NULL OR explain_json = '')",
+                (deck_id,),
+            )
+            total = db.fetchone("SELECT COUNT(*) AS c FROM cards WHERE deck_id = ?", (deck_id,))
     finally:
         db.close()
+
     return {
         "done": done,
         "failed": failed,

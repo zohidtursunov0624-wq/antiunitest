@@ -739,6 +739,32 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._handle_add_cards_to_deck(int(m_add_cards.group(1)), user, body)
             return
 
+        m_deck_exp = re.match(r"^/api/decks/(\d+)/explain-batch$", path)
+        if m_deck_exp:
+            if not user:
+                self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
+                return
+            did = int(m_deck_exp.group(1))
+            topic_id = int(body.get("topic_id") or 0)
+            if not get_keys():
+                self._send_json(400, {"ok": False, "error": "GEMINI_API_KEYS sozlanmagan."})
+                return
+            db = get_db()
+            try:
+                drow = db.fetchone("SELECT id, owner_id FROM decks WHERE id = ?", (did,))
+            finally:
+                db.close()
+            if not drow:
+                self._send_json(404, {"ok": False, "error": "Baza topilmadi."})
+                return
+            is_owner = int(drow["owner_id"]) == int(user["id"])
+            if not user.get("is_admin") and not (is_owner and user.get("is_paid")):
+                self._send_json(403, {"ok": False, "error": "Ommaviy AI logika yaratish Admin yoki Premium baza muallifi uchun ochiq."})
+                return
+            res = batch_generate(did, per_call=4, topic_id=topic_id)
+            self._send_json(200, {"ok": True, **res})
+            return
+
         if path == "/api/srs/update":
             if not user:
                 self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
@@ -900,10 +926,11 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/admin/explain/batch":
                 did = int(body.get("deck_id") or 0)
+                topic_id = int(body.get("topic_id") or 0)
                 if not get_keys():
                     self._send_json(400, {"ok": False, "error": "GEMINI_API_KEYS sozlanmagan."})
                     return
-                res = batch_generate(did, per_call=3)
+                res = batch_generate(did, per_call=4, topic_id=topic_id)
                 self._send_json(200, {"ok": True, **res})
                 return
 

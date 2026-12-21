@@ -943,6 +943,7 @@
 
     $("btnAddCardToDeck").classList.toggle("hidden", !payload.deck.can_edit);
     $("btnAnkiAddImgEmpty").classList.toggle("hidden", !payload.deck.can_edit);
+    updateDeckAiButtonUI();
 
     const showDemo = !payload.has_full_access && payload.locked_count > 0;
     $("demoBanner").classList.toggle("hidden", !showDemo);
@@ -953,6 +954,98 @@
     switchMainView("study");
     renderTopicsSidebar();
     setStudyMode(studyMode || "anki");
+  }
+
+  let deckAiBatchRunning = false;
+
+  function canRunDeckAiBatch() {
+    if (!activeDeckData || !currentUser || !aiVisionEnabled) return false;
+    return Boolean(currentUser.is_admin || (activeDeckData.deck.can_edit && currentUser.is_paid));
+  }
+
+  function updateDeckAiButtonUI() {
+    const btn = $("btnDeckAiBatch");
+    if (!btn) return;
+    if (!canRunDeckAiBatch()) {
+      btn.classList.add("hidden");
+      return;
+    }
+    btn.classList.remove("hidden");
+    if (deckAiBatchRunning) return;
+    const pool = activeDeckData.cards.filter(c => !c.locked && (selectedTopicId === 0 || c.topic_id === selectedTopicId));
+    const ready = pool.filter(c => Boolean(c.x)).length;
+    if (pool.length > 0 && ready >= pool.length) {
+      btn.textContent = `✅ AI Logika (${ready}/${pool.length})`;
+    } else {
+      btn.textContent = `🤖 AI Logika (${ready}/${pool.length})`;
+    }
+  }
+
+  async function runDeckAiBatchInStudy() {
+    if (!activeDeckData || !canRunDeckAiBatch()) return;
+    const btn = $("btnDeckAiBatch");
+    if (deckAiBatchRunning) {
+      deckAiBatchRunning = false;
+      btn.textContent = "⏹ To'xtatilmoqda...";
+      return;
+    }
+
+    const deckId = activeDeckData.deck.id;
+    const topicFilter = selectedTopicId;
+    const pool = activeDeckData.cards.filter(c => !c.locked && (topicFilter === 0 || c.topic_id === topicFilter));
+    const missing = pool.filter(c => !c.x).length;
+    if (missing === 0) {
+      showToast("✅ Tanlangan barcha savollarda AI yodlash logikasi allaqachon tayyor!");
+      return;
+    }
+
+    deckAiBatchRunning = true;
+    let strikes = 0;
+
+    while (deckAiBatchRunning && activeDeckData && activeDeckData.deck.id === deckId) {
+      const { data } = await api(`/api/decks/${deckId}/explain-batch`, {
+        method: "POST",
+        body: JSON.stringify({ topic_id: topicFilter }),
+      });
+      if (!data.ok) {
+        showToast(data.error || "AI xatoligi yuz berdi");
+        break;
+      }
+      const doneSoFar = data.total - data.remaining;
+      btn.textContent = `⏳ AI: ${doneSoFar}/${data.total} (To'xtatish)`;
+      if (data.remaining === 0) {
+        showToast(`🎉 Barcha ${data.total} ta savol uchun alohida AI yodlash logikasi yaratildi!`);
+        break;
+      }
+      if (data.done === 0) {
+        strikes++;
+        if (strikes >= 3) {
+          showToast(`⚠️ AI kalitlar vaqtincha band (${doneSoFar}/${data.total}). Birozdan so'ng davom ettiring.`);
+          break;
+        }
+        await new Promise(r => setTimeout(r, 3500));
+      } else {
+        strikes = 0;
+      }
+    }
+
+    deckAiBatchRunning = false;
+    if (activeDeckData && activeDeckData.deck.id === deckId) {
+      // Refresh deck data in-place so all newly generated explanations appear immediately!
+      const prevMode = studyMode;
+      const prevQIdx = qIdx;
+      const { data: fresh } = await api(`/api/decks/${deckId}`);
+      if (fresh.ok) {
+        activeDeckData = fresh;
+        updateDeckAiButtonUI();
+        rebuildStudyQueue();
+        qIdx = Math.min(prevQIdx, Math.max(0, studyQueue.length - 1));
+        studyMode = prevMode;
+        renderStudySubView();
+      } else {
+        updateDeckAiButtonUI();
+      }
+    }
   }
 
   function getTopicTitle(topicId) {
@@ -1002,6 +1095,7 @@
         selectedTopicId = Number(btn.getAttribute("data-tid"));
         $("topicsAsideBox").classList.add("mobile-collapsed");
         renderTopicsSidebar();
+        updateDeckAiButtonUI();
         rebuildStudyQueue();
       });
     });
@@ -1303,30 +1397,54 @@
     });
   }
 
-  function explainHTML(x) {
+  function explainHTML(x, regenCardId = 0) {
+    const canRegen = Boolean(regenCardId && activeDeckData && activeDeckData.deck.can_edit && currentUser);
     const wrongList = (x.wrong || []).map(w => `<li style="margin-bottom:3px">${esc(w)}</li>`).join("");
     return `
       <div style="border:1px solid var(--primary); background:var(--primary-soft); border-radius:12px; padding:13px 15px; font-size:13.5px; display:flex; flex-direction:column; gap:9px">
-        <div style="font-size:11.5px; font-weight:800; color:var(--primary)">💡 NIMA UCHUN VA OSON YODLASH LOGIKASI</div>
-        <div><b>Nega aynan shu javob:</b> ${esc(x.why)}</div>
-        ${x.visual_tip ? `<div style="padding:9px 11px; border-radius:9px; background:var(--sky-soft); border:1px solid rgba(14,165,233,0.45)"><b>👁 Rasmga qarab 2 soniyada tanish siri:</b> ${esc(x.visual_tip)}</div>` : ""}
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px">
+          <div style="font-size:11.5px; font-weight:800; color:var(--primary)">💡 SHU SAVOL UCHUN ALOHIDA YODLASH LOGIKASI</div>
+          ${canRegen ? `<button class="btn btn-outline btn-sm" style="padding:2px 8px; font-size:11px" data-regen-exp="${regenCardId}" title="AI orqali yangi yodlash logikasi yozdirish">↻ Yangilash</button>` : ""}
+        </div>
+        <div><b>🎯 Kalit belgi va Nega to'g'ri:</b> ${esc(x.why)}</div>
+        ${x.visual_tip ? `<div style="padding:9px 11px; border-radius:9px; background:var(--sky-soft); border:1px solid rgba(14,165,233,0.45)"><b>👁 Rasmda va raqamda 2 soniyada tanish siri:</b> ${esc(x.visual_tip)}</div>` : ""}
         ${x.mnemonic ? `<div style="padding:9px 11px; border-radius:9px; background:var(--green-soft); border:1px solid rgba(16,185,129,0.4)"><b>🧠 Oson yodlash (Assotsiatsiya):</b> ${esc(x.mnemonic)}</div>` : ""}
         ${wrongList ? `<div style="color:var(--muted); font-size:12.5px"><b>Chalg'ituvchi variantlar nega xato:</b><ul style="margin:5px 0 0 18px">${wrongList}</ul></div>` : ""}
       </div>`;
   }
 
-  async function requestCardExplanation(boxId, card) {
+  function bindRegenButtonInBox(box, boxId, card) {
+    if (!box || !card) return;
+    const btn = box.querySelector("[data-regen-exp]");
+    if (btn) {
+      btn.addEventListener("click", () => requestCardExplanation(boxId, card, true));
+    }
+  }
+
+  async function requestCardExplanation(boxId, card, force = false) {
     const box = $(boxId);
     if (!box || !card) return;
-    box.innerHTML = `<div style="padding:11px 14px; border-radius:11px; border:1px dashed var(--primary); background:var(--primary-soft); font-size:12.5px">⏳ AI ${card.img ? "rasm va savolni" : "savolni"} tahlil qilib yodlash logikasini tayyorlamoqda...</div>`;
-    const { data } = await api("/api/cards/explain", { method: "POST", body: JSON.stringify({ card_id: card.id }) });
+    if (!currentUser) {
+      openAuthModal(false);
+      showToast("AI yodlash logikasini ochish uchun tizimga kiring!");
+      return;
+    }
+    box.innerHTML = `<div style="padding:11px 14px; border-radius:11px; border:1px dashed var(--primary); background:var(--primary-soft); font-size:12.5px">⏳ AI ${card.img ? "rasm, sxema raqamlari va savol kalitini" : "savolni"} tahlil qilib, alohida yodlash logikasini tayyorlamoqda...</div>`;
+    const { data } = await api("/api/cards/explain", {
+      method: "POST",
+      body: JSON.stringify({ card_id: card.id, force }),
+    });
     if (data.ok && data.x) {
       card.x = data.x;
-      if (currentStudyCard() === card) box.innerHTML = explainHTML(card.x);
+      updateDeckAiButtonUI();
+      if ($(boxId)) {
+        $(boxId).innerHTML = explainHTML(data.x, card.id);
+        bindRegenButtonInBox($(boxId), boxId, card);
+      }
     } else {
-      box.innerHTML = `<button class="btn btn-outline btn-sm" data-explain-retry>💡 Yodlash logikasini yuklash</button>`;
+      box.innerHTML = `<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap"><span style="font-size:12px; color:var(--rose)">${esc(data.error || "AI vaqtincha band")}</span><button class="btn btn-outline btn-sm" data-explain-retry>↻ Qayta urinish</button></div>`;
       const rb = box.querySelector("[data-explain-retry]");
-      if (rb) rb.addEventListener("click", () => requestCardExplanation(boxId, card));
+      if (rb) rb.addEventListener("click", () => requestCardExplanation(boxId, card, force));
     }
   }
 
@@ -1334,17 +1452,21 @@
     const box = $(boxId);
     if (!box) return;
     if (!card) { box.innerHTML = ""; return; }
-    if (card.x) { box.innerHTML = explainHTML(card.x); return; }
+    if (card.x) {
+      box.innerHTML = explainHTML(card.x, card.id);
+      bindRegenButtonInBox(box, boxId, card);
+      return;
+    }
     if (!currentUser) {
       box.innerHTML = `<div style="font-size:12.5px; color:var(--muted)">💡 AI tushuntirish va vizual yodlash sirini ko'rish uchun tizimga kiring.</div>`;
       return;
     }
     if (autoFetch) {
-      requestCardExplanation(boxId, card);
+      requestCardExplanation(boxId, card, false);
       return;
     }
-    box.innerHTML = `<button class="btn btn-outline btn-sm" data-explain-btn>💡 Nega shunday? Oson yodlash</button>`;
-    box.querySelector("[data-explain-btn]").addEventListener("click", () => requestCardExplanation(boxId, card));
+    box.innerHTML = `<button class="btn btn-outline btn-sm" data-explain-btn>💡 Shu savolga yodlash logikasi yaratish</button>`;
+    box.querySelector("[data-explain-btn]").addEventListener("click", () => requestCardExplanation(boxId, card, false));
   }
 
   function revealAnkiCard() {
@@ -1723,11 +1845,29 @@
         <div style="font-weight:700; font-size:14.5px; margin-bottom:8px">${esc(c.q)}</div>
         ${c.c.map(a => `<div style="font-size:13px; color:var(--green); font-weight:600; display:flex; gap:6px; margin-bottom:3px"><span>+</span>${renderRichOptionHTML(a)}</div>`).join("")}
         ${showWrong ? c.w.map(a => `<div style="font-size:12.5px; color:var(--muted); display:flex; gap:6px; margin-top:2px"><span>−</span>${renderRichOptionHTML(a)}</div>`).join("") : ""}
-        ${c.x ? `<div style="margin-top:8px; padding:8px 11px; border-radius:9px; background:var(--primary-soft); font-size:12.5px"><b>💡 Nega:</b> ${esc(c.x.why)}${c.x.visual_tip ? `<br><b>👁 Vizual belgi:</b> ${esc(c.x.visual_tip)}` : ""}${c.x.mnemonic ? `<br><b>🧠 Oson yodlash:</b> ${esc(c.x.mnemonic)}` : ""}</div>` : ""}
+        <div id="browseExp_${c.id}" style="margin-top:10px">
+          ${c.x
+            ? explainHTML(c.x, c.id)
+            : `<button class="btn btn-outline btn-sm" data-browse-explain="${c.id}">💡 Shu savolga yodlash logikasi</button>`}
+        </div>
       </div>
     `).join("") || `<div style="color:var(--muted); font-size:13px; padding:12px">Hech narsa topilmadi.</div>`;
 
     bindInlineOptionZooms(box);
+    box.querySelectorAll("[data-browse-explain]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const cid = Number(btn.getAttribute("data-browse-explain"));
+        const found = activeDeckData.cards.find(x => x.id === cid);
+        if (found) requestCardExplanation(`browseExp_${cid}`, found, false);
+      });
+    });
+    box.querySelectorAll("[data-regen-exp]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const cid = Number(btn.getAttribute("data-regen-exp"));
+        const found = activeDeckData.cards.find(x => x.id === cid);
+        if (found) requestCardExplanation(`browseExp_${cid}`, found, true);
+      });
+    });
     box.querySelectorAll("[data-browse-edit]").forEach(btn => {
       btn.addEventListener("click", () => {
         const cid = Number(btn.getAttribute("data-browse-edit"));
@@ -2910,7 +3050,7 @@
     }
 
     pendingReceiptsCount = Number(data.stats.pending_receipts || 0);
-    await refreshConfigState();
+    await Promise.all([refreshConfigState(), loadLibraryDecks()]);
 
     $("admTotalUsers").textContent = data.stats.total_users;
     $("admPaidUsers").textContent = data.stats.paid_users;
@@ -3229,6 +3369,7 @@
   });
 
   // Card Add / Edit Modal bindings
+  $("btnDeckAiBatch").addEventListener("click", runDeckAiBatchInStudy);
   $("btnAddCardToDeck").addEventListener("click", () => openCardEditModal(null));
   $("btnAnkiAddImgEmpty").addEventListener("click", () => openCardEditModal(null));
   $("btnAnkiEditCard").addEventListener("click", () => openCardEditModal(currentStudyCard()));
