@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import sqlite3
+import struct
 import tempfile
 import threading
 import time
@@ -343,6 +344,7 @@ SCHEMA_TABLES_COMMON = [
         owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
         deck_id INTEGER REFERENCES decks(id) ON DELETE CASCADE,
         mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+        content_hash TEXT NOT NULL DEFAULT '',
         data_b64 TEXT NOT NULL,
         width INTEGER NOT NULL DEFAULT 0,
         height INTEGER NOT NULL DEFAULT 0,
@@ -435,6 +437,8 @@ def ensure_db_ready() -> None:
                 db.execute("ALTER TABLE cards ADD COLUMN IF NOT EXISTS explain_json TEXT NOT NULL DEFAULT ''")
                 db.execute("ALTER TABLE cards ADD COLUMN IF NOT EXISTS image_url TEXT NOT NULL DEFAULT ''")
                 db.execute("ALTER TABLE cards ADD COLUMN IF NOT EXISTS occlusion_json TEXT NOT NULL DEFAULT ''")
+                db.execute("ALTER TABLE media_files ADD COLUMN IF NOT EXISTS content_hash TEXT NOT NULL DEFAULT ''")
+                db.execute("CREATE INDEX IF NOT EXISTS idx_media_hash ON media_files(content_hash)")
                 db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS tg_id TEXT NOT NULL DEFAULT ''")
                 db.execute("ALTER TABLE promo_codes ADD COLUMN IF NOT EXISTS discount_percent INTEGER NOT NULL DEFAULT 100")
                 db.execute("ALTER TABLE promo_codes ADD COLUMN IF NOT EXISTS is_featured INTEGER NOT NULL DEFAULT 0")
@@ -452,6 +456,11 @@ def ensure_db_ready() -> None:
                 cols_u = [r["name"] for r in db.fetchall("PRAGMA table_info(users)")]
                 if "tg_id" not in cols_u:
                     db.execute("ALTER TABLE users ADD COLUMN tg_id TEXT NOT NULL DEFAULT ''")
+
+                cols_m = [r["name"] for r in db.fetchall("PRAGMA table_info(media_files)")]
+                if "content_hash" not in cols_m:
+                    db.execute("ALTER TABLE media_files ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''")
+                db.execute("CREATE INDEX IF NOT EXISTS idx_media_hash ON media_files(content_hash)")
 
                 cols_p = [r["name"] for r in db.fetchall("PRAGMA table_info(promo_codes)")]
                 if "discount_percent" not in cols_p:
@@ -500,8 +509,64 @@ def ensure_db_ready() -> None:
 
 
 # ------------------------------------------------------------------
-# Image Optimization & Media Storage
+# Image Optimization, Cross-Platform EMF Raster Extraction & Deduplication
 # ------------------------------------------------------------------
+def extract_raster_from_emf(raw: bytes) -> Optional[bytes]:
+    """
+    Extracts embedded DIB/BMP (`EMR_STRETCHDIBITS` / `EMR_BITBLT` / `EMR_STRETCHBLT`)
+    or PNG/JPEG stream from Windows Enhanced Metafile (.emf) diagrams in Word .docx files.
+    Works 100% cross-platform on Linux (Vercel Serverless) and Windows!
+    """
+    if not raw or len(raw) < 88:
+        return None
+
+    best_bmp: Optional[bytes] = None
+    pos = 0
+    limit = len(raw)
+    try:
+        while pos + 8 <= limit:
+            rtype, rsize = struct.unpack_from("<II", raw, pos)
+            if rsize < 8 or pos + rsize > limit:
+                break
+            off_bmi = cb_bmi = off_bits = cb_bits = 0
+            if rtype == 81 and rsize >= 80:  # EMR_STRETCHDIBITS
+                off_bmi, cb_bmi, off_bits, cb_bits = struct.unpack_from("<IIII", raw, pos + 48)
+            elif rtype in (76, 77) and rsize >= 100:  # EMR_BITBLT / EMR_STRETCHBLT
+                off_bmi, cb_bmi, off_bits, cb_bits = struct.unpack_from("<IIII", raw, pos + 84)
+
+            if cb_bmi > 0 and cb_bits > 0 and off_bmi + cb_bmi <= rsize and off_bits + cb_bits <= rsize:
+                bmi = raw[pos + off_bmi : pos + off_bmi + cb_bmi]
+                bits = raw[pos + off_bits : pos + off_bits + cb_bits]
+                bf_size = 14 + len(bmi) + len(bits)
+                bf_off_bits = 14 + len(bmi)
+                bmp = struct.pack("<2sIHHI", b"BM", bf_size, 0, 0, bf_off_bits) + bmi + bits
+                if best_bmp is None or len(bmp) > len(best_bmp):
+                    best_bmp = bmp
+
+            if rtype == 14:  # EMR_EOF
+                break
+            pos += rsize
+    except Exception:
+        pass
+
+    if best_bmp:
+        return best_bmp
+
+    # Fallback: check for embedded PNG inside GDI+ comment records
+    png_idx = raw.find(b"\x89PNG\r\n\x1a\n")
+    if png_idx != -1:
+        iend = raw.find(b"IEND", png_idx)
+        if iend != -1 and iend + 8 <= limit:
+            return raw[png_idx : iend + 8]
+    return None
+
+
+def _is_emf_bytes(raw: bytes, mime_hint: str = "") -> bool:
+    if "emf" in (mime_hint or "").lower():
+        return True
+    return len(raw) > 44 and raw[:4] == b"\x01\x00\x00\x00" and raw[40:44] == b" EMF"
+
+
 def optimize_image_bytes(
     raw_bytes: bytes,
     mime_hint: str = "image/jpeg",
@@ -509,8 +574,8 @@ def optimize_image_bytes(
     quality: int = 82,
 ) -> Tuple[bytes, str, int, int]:
     """
-    Normalizes EXIF orientation (important for iPhone camera photos!), resizes down to max_dim,
-    and compresses into JPEG (or PNG if small transparent diagram). Falls back gracefully without PIL.
+    Normalizes EXIF orientation (important for iPhone camera photos!), decodes Word .emf diagrams,
+    resizes down to max_dim, and compresses into JPEG. Falls back gracefully without PIL.
     """
     if not raw_bytes:
         raise ValueError("Bo'sh rasm fayli.")
@@ -518,10 +583,17 @@ def optimize_image_bytes(
     if mime_clean == "image/svg+xml":
         return raw_bytes, "image/svg+xml", 0, 0
 
+    working_bytes = raw_bytes
+    if _is_emf_bytes(raw_bytes, mime_clean):
+        extracted = extract_raster_from_emf(raw_bytes)
+        if extracted:
+            working_bytes = extracted
+            mime_clean = "image/bmp"
+
     try:
         from PIL import Image, ImageOps
 
-        with Image.open(io.BytesIO(raw_bytes)) as im:
+        with Image.open(io.BytesIO(working_bytes)) as im:
             im = ImageOps.exif_transpose(im)
             w, h = im.size
             if w > max_dim or h > max_dim:
@@ -547,10 +619,9 @@ def optimize_image_bytes(
                 rgb.save(out, format="JPEG", quality=quality, optimize=True)
             return out.getvalue(), "image/jpeg", w, h
     except Exception:
-        # Fallback if PIL cannot decode (e.g. missing PIL locally or rare format)
         if mime_clean not in ("image/jpeg", "image/png", "image/webp", "image/gif"):
             mime_clean = "image/jpeg"
-        return raw_bytes, mime_clean, 0, 0
+        return working_bytes, mime_clean, 0, 0
 
 
 def save_media_bytes(
@@ -566,24 +637,75 @@ def save_media_bytes(
     if len(raw_bytes) > 10 * 1024 * 1024:
         raise ValueError("Rasm hajmi juda katta (maksimum 10 MB).")
 
+    raw_hash = hashlib.sha256(raw_bytes).hexdigest()
+
+    # Fast SHA-256 deduplication BEFORE re-encoding: if this exact image already exists, reuse it!
+    with DB_LOCK:
+        db = get_db()
+        try:
+            existing = db.fetchone(
+                "SELECT id, mime_type, width, height, byte_size FROM media_files WHERE content_hash = ? LIMIT 1",
+                (raw_hash,),
+            )
+            if existing:
+                if deck_id:
+                    db.execute(
+                        "UPDATE media_files SET deck_id = ? WHERE id = ? AND deck_id IS NULL",
+                        (deck_id, existing["id"]),
+                    )
+                    db.commit()
+                return {
+                    "id": int(existing["id"]),
+                    "url": f"/api/media/{existing['id']}",
+                    "mime_type": existing["mime_type"],
+                    "width": int(existing["width"] or 0),
+                    "height": int(existing["height"] or 0),
+                    "byte_size": int(existing["byte_size"] or 0),
+                    "deduped": True,
+                }
+        finally:
+            db.close()
+
     if optimize:
         final_bytes, final_mime, w, h = optimize_image_bytes(raw_bytes, mime_hint=mime_type, max_dim=max_dim)
     else:
         final_bytes, final_mime, w, h = raw_bytes, mime_type or "image/jpeg", 0, 0
 
+    opt_hash = hashlib.sha256(final_bytes).hexdigest()
     b64 = base64.b64encode(final_bytes).decode("ascii")
     now = int(time.time())
     with DB_LOCK:
         db = get_db()
         try:
+            existing_opt = db.fetchone(
+                "SELECT id, mime_type, width, height, byte_size FROM media_files WHERE content_hash = ? LIMIT 1",
+                (opt_hash,),
+            )
+            if existing_opt:
+                if deck_id:
+                    db.execute(
+                        "UPDATE media_files SET deck_id = ? WHERE id = ? AND deck_id IS NULL",
+                        (deck_id, existing_opt["id"]),
+                    )
+                    db.commit()
+                return {
+                    "id": int(existing_opt["id"]),
+                    "url": f"/api/media/{existing_opt['id']}",
+                    "mime_type": existing_opt["mime_type"],
+                    "width": int(existing_opt["width"] or 0),
+                    "height": int(existing_opt["height"] or 0),
+                    "byte_size": int(existing_opt["byte_size"] or 0),
+                    "deduped": True,
+                }
+
             # Opportunistically clean up unattached orphan media older than 24 hours
             db.execute("DELETE FROM media_files WHERE deck_id IS NULL AND created_at < ?", (now - 86400,))
             mid = db.insert_id(
                 """
-                INSERT INTO media_files (owner_id, deck_id, mime_type, data_b64, width, height, byte_size, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO media_files (owner_id, deck_id, mime_type, content_hash, data_b64, width, height, byte_size, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (owner_id, deck_id, final_mime, b64, w, h, len(final_bytes), now),
+                (owner_id, deck_id, final_mime, raw_hash, b64, w, h, len(final_bytes), now),
             )
             db.commit()
         finally:
@@ -596,6 +718,7 @@ def save_media_bytes(
         "width": w,
         "height": h,
         "byte_size": len(final_bytes),
+        "deduped": False,
     }
 
 

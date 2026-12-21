@@ -103,7 +103,7 @@
     }).trim();
 
     const imgsHtml = imgs.map(u =>
-      `<img src="${esc(u)}" class="opt-inline-img" data-zoom-src="${esc(u)}" alt="Variant rasmi" loading="lazy" />`
+      `<img src="${esc(u)}" class="opt-inline-img" alt="Variant rasmi" loading="lazy" />`
     ).join("");
 
     return `<div style="display:flex; flex-direction:column; gap:4px">${imgsHtml}${textOnly ? `<span>${esc(textOnly)}</span>` : ""}</div>`;
@@ -336,9 +336,154 @@
   async function api(path, opts = {}) {
     const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
     if (authToken) headers["Authorization"] = "Bearer " + authToken;
-    const res = await fetch(path, Object.assign({}, opts, { headers }));
-    const data = await res.json().catch(() => ({ ok: false, error: "Server javobini o'qishda xatolik" }));
-    return { status: res.status, data };
+    let res;
+    try {
+      res = await fetch(path, Object.assign({}, opts, { headers }));
+    } catch (netErr) {
+      return { status: 0, data: { ok: false, error: "Internet aloqasi uzildi. Qayta urinib ko'ring." } };
+    }
+    const rawText = await res.text();
+    try {
+      const data = JSON.parse(rawText);
+      return { status: res.status, data };
+    } catch (e) {
+      if (res.status === 413) {
+        return { status: 413, data: { ok: false, error: "Fayl hajmi server limitidan (4.5 MB) oshdi (HTTP 413)." } };
+      }
+      if (res.status === 504) {
+        return { status: 504, data: { ok: false, error: "Server javob vaqti tugadi (HTTP 504 Timeout)." } };
+      }
+      return { status: res.status, data: { ok: false, error: `Server xatosi (HTTP ${res.status})` } };
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Pure-JS Browser .docx ZIP Unpacker + Gzip + Byte Hash Deduplicator
+  // (Eliminates Vercel 4.5 MB payload limit for 20–100 MB image .docx files!)
+  // ------------------------------------------------------------------
+  function uint8ToBase64(u8) {
+    const CHUNK = 0x8000;
+    const parts = [];
+    for (let i = 0; i < u8.length; i += CHUNK) {
+      parts.push(String.fromCharCode.apply(null, u8.subarray(i, i + CHUNK)));
+    }
+    return btoa(parts.join(""));
+  }
+
+  async function hashBytesHex(u8) {
+    if (window.crypto && crypto.subtle && crypto.subtle.digest) {
+      try {
+        const digest = await crypto.subtle.digest("SHA-256", u8);
+        return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
+      } catch (e) {}
+    }
+    let h1 = 0x811c9dc5;
+    for (let i = 0; i < u8.length; i++) {
+      h1 ^= u8[i];
+      h1 = Math.imul(h1, 0x01000193) >>> 0;
+    }
+    return `${u8.length}_${h1.toString(16)}`;
+  }
+
+  async function gzipStringToBase64(str) {
+    if (typeof CompressionStream === "undefined") return null;
+    try {
+      const enc = new TextEncoder().encode(str);
+      const cs = new Blob([enc]).stream().pipeThrough(new CompressionStream("gzip"));
+      const gzBuf = await new Response(cs).arrayBuffer();
+      return uint8ToBase64(new Uint8Array(gzBuf));
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function unpackDocxZipEntries(file) {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const dv = new DataView(buf);
+
+    if (bytes.length < 22) {
+      throw new Error("Fayl bo'sh yoki noto'g'ri.");
+    }
+    // Check legacy binary .doc OLE2 Compound Document signature (D0 CF 11 E0)
+    if (dv.getUint32(0, true) === 0xe011cfd0) {
+      throw new Error("Bu fayl eski Word (.doc) formatida! Word dasturida 'Сохранить как -> Документ Word (.docx)' qilib saqlab yuklang.");
+    }
+    if (dv.getUint32(0, true) !== 0x04034b50) {
+      throw new Error("Word (.docx) fayli shikastlangan yoki ZIP emas.");
+    }
+
+    let eocdPos = -1;
+    const minSearch = Math.max(0, bytes.length - 65558);
+    for (let i = bytes.length - 22; i >= minSearch; i--) {
+      if (dv.getUint32(i, true) === 0x06054b50) {
+        eocdPos = i;
+        break;
+      }
+    }
+    if (eocdPos === -1) {
+      throw new Error("Word (.docx) ZIP tuzilmasi o'qilmadi.");
+    }
+
+    const cdCount = dv.getUint16(eocdPos + 10, true);
+    const cdOffset = dv.getUint32(eocdPos + 16, true);
+    const decoder = new TextDecoder("utf-8");
+    const entries = new Map();
+
+    let ptr = cdOffset;
+    for (let idx = 0; idx < cdCount && ptr + 46 <= bytes.length; idx++) {
+      if (dv.getUint32(ptr, true) !== 0x02014b50) break;
+      const method = dv.getUint16(ptr + 10, true);
+      const compSize = dv.getUint32(ptr + 20, true);
+      const uncompSize = dv.getUint32(ptr + 24, true);
+      const nameLen = dv.getUint16(ptr + 28, true);
+      const extraLen = dv.getUint16(ptr + 30, true);
+      const commentLen = dv.getUint16(ptr + 32, true);
+      const localOffset = dv.getUint32(ptr + 42, true);
+      const name = decoder.decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen));
+      entries.set(name, { name, method, compSize, uncompSize, localOffset });
+      ptr += 46 + nameLen + extraLen + commentLen;
+    }
+
+    async function readEntryBytes(entryName) {
+      const ent = entries.get(entryName);
+      if (!ent) return null;
+      const lh = ent.localOffset;
+      if (lh + 30 > bytes.length || dv.getUint32(lh, true) !== 0x04034b50) return null;
+      const lNameLen = dv.getUint16(lh + 26, true);
+      const lExtraLen = dv.getUint16(lh + 28, true);
+      const dataStart = lh + 30 + lNameLen + lExtraLen;
+      const slice = bytes.subarray(dataStart, dataStart + ent.compSize);
+
+      if (ent.method === 0) {
+        return slice;
+      }
+      if (ent.method === 8) {
+        if (typeof DecompressionStream === "undefined") {
+          throw new Error("NO_DECOMPRESSION_STREAM");
+        }
+        const ds = new Blob([slice]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+        const ab = await new Response(ds).arrayBuffer();
+        return new Uint8Array(ab);
+      }
+      throw new Error(`Noma'lum ZIP siqish turi (${ent.method})`);
+    }
+
+    return { entries, readEntryBytes };
+  }
+
+  function normalizeDocxRelPath(target) {
+    let t = String(target || "").trim().replace(/\\/g, "/");
+    if (!t) return "";
+    if (t.startsWith("/")) return t.replace(/^\/+/, "");
+    const parts = ("word/" + t).split("/");
+    const stack = [];
+    for (const seg of parts) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") stack.pop();
+      else stack.push(seg);
+    }
+    return stack.join("/");
   }
 
   // ------------------------------------------------------------------
@@ -1010,7 +1155,7 @@
   }
 
   // ------------------------------------------------------------------
-  // Visual Stage Renderer (Question Image + Image Occlusion Masks + Zoom)
+  // Visual Stage Renderer (Question Image + Image Occlusion Masks — NO direct tap zoom!)
   // ------------------------------------------------------------------
   function renderCardVisualStage(containerId, card, isAnswerRevealed, allowPeekToggle = false) {
     const wrap = $(containerId);
@@ -1035,30 +1180,21 @@
       return `<div class="occl-mask ${cls}" style="left:${left};top:${top};width:${width};height:${height}">${lbl}</div>`;
     }).join("");
 
-    const controlsHtml = `
+    const controlsHtml = (allowPeekToggle && occlusions.length > 0) ? `
       <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:center">
-        <button class="btn btn-outline btn-sm" data-zoom-stage>🔍 Kattalashtirish</button>
-        ${(allowPeekToggle && occlusions.length > 0) ? `
-          <button class="btn btn-outline btn-sm" data-toggle-peek>
-            ${showUncovered ? "🙈 Stikerni yopish" : `👁 Yashirilgan joyni ochish (${occlusions.length})`}
-          </button>
-        ` : ""}
+        <button class="btn btn-outline btn-sm" data-toggle-peek>
+          ${showUncovered ? "🙈 Stikerni yopish" : `👁 Yashirilgan joyni ochish (${occlusions.length})`}
+        </button>
       </div>
-    `;
+    ` : "";
 
     wrap.innerHTML = `
       <div class="visual-stage">
-        <img src="${esc(card.img)}" alt="Savol rasmi" data-zoom-img />
+        <img src="${esc(card.img)}" alt="Savol rasmi" />
         ${masksHtml}
       </div>
       ${controlsHtml}
     `;
-
-    const openZoomFn = () => openImageZoom(card.img, card.q || "Savol rasmi");
-    const imgEl = wrap.querySelector("[data-zoom-img]");
-    const btnZ = wrap.querySelector("[data-zoom-stage]");
-    if (imgEl) imgEl.addEventListener("click", openZoomFn);
-    if (btnZ) btnZ.addEventListener("click", openZoomFn);
 
     const peekBtn = wrap.querySelector("[data-toggle-peek]");
     if (peekBtn) {
@@ -1067,6 +1203,17 @@
         renderCardVisualStage(containerId, card, isAnswerRevealed, allowPeekToggle);
       });
     }
+  }
+
+  function findPrimaryZoomSrcForCard(card) {
+    if (!card) return "";
+    if (card.img) return card.img;
+    const allOpts = (card.c || []).concat(card.w || []);
+    for (const t of allOpts) {
+      const m = /\[img:(\/api\/media\/\d+)\]/.exec(String(t || ""));
+      if (m) return m[1];
+    }
+    return "";
   }
 
   // ------------------------------------------------------------------
@@ -1090,6 +1237,8 @@
     ankiPeekOcclusion = false;
 
     const canEdit = Boolean(activeDeckData && activeDeckData.deck.can_edit);
+    const zoomSrc = findPrimaryZoomSrcForCard(card);
+    $("btnAnkiZoom").classList.toggle("hidden", !zoomSrc);
     $("btnAnkiEditCard").classList.toggle("hidden", !canEdit);
     $("btnAnkiOcclude").classList.toggle("hidden", !(canEdit && card.img));
     if (canEdit && card.img) {
@@ -1144,11 +1293,12 @@
   }
 
   function bindInlineOptionZooms(rootEl) {
+    // Direct tap-to-zoom on images disabled by design; use dedicated 🔍 Zoom buttons instead!
     if (!rootEl) return;
-    rootEl.querySelectorAll("[data-zoom-src]").forEach(img => {
-      img.addEventListener("click", e => {
+    rootEl.querySelectorAll("[data-btn-zoom]").forEach(btn => {
+      btn.addEventListener("click", e => {
         e.stopPropagation();
-        openImageZoom(img.getAttribute("data-zoom-src"), "Variant rasmi");
+        openImageZoom(btn.getAttribute("data-btn-zoom"), btn.getAttribute("data-zoom-title") || "Savol rasmi");
       });
     });
   }
@@ -1259,6 +1409,8 @@
   function renderPracticeQuiz() {
     const card = currentStudyCard();
     const canEdit = Boolean(activeDeckData && activeDeckData.deck.can_edit);
+    const zoomSrc = findPrimaryZoomSrcForCard(card);
+    $("btnQuizZoom").classList.toggle("hidden", !zoomSrc);
     $("btnQuizEditCard").classList.toggle("hidden", !(canEdit && card));
 
     if (!card) {
@@ -1447,6 +1599,8 @@
   function drawExamQuestion() {
     const item = examQuestions[examPos];
     if (!item) return;
+    const zoomSrc = findPrimaryZoomSrcForCard(item.card);
+    $("btnExamZoom").classList.toggle("hidden", !zoomSrc);
     $("examProgressBadge").textContent = `Savol: ${examPos + 1} / ${examQuestions.length} (${item.card.c.length} ta javob)`;
     renderCardVisualStage("examVisualWrap", item.card, false, false);
     $("examQText").textContent = item.card.q;
@@ -1510,7 +1664,12 @@
       ${mistakes.length ? `<h4 style="font-size:15px; font-weight:800">Xato qilingan savollar tahlili (${mistakes.length} ta):</h4>` : ""}
       ${mistakes.map(m => `
         <div style="padding:14px; border-radius:12px; background:var(--bg); border:1px solid var(--border)">
-          ${m.item.card.img ? `<img src="${esc(m.item.card.img)}" data-zoom-src="${esc(m.item.card.img)}" class="opt-inline-img" style="max-height:150px; margin-bottom:8px" alt="Rasm" />` : ""}
+          ${m.item.card.img ? `
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; margin-bottom:8px">
+              <img src="${esc(m.item.card.img)}" class="opt-inline-img" style="max-height:150px" alt="Rasm" />
+              <button class="btn btn-outline btn-sm" data-btn-zoom="${esc(m.item.card.img)}" data-zoom-title="${esc(m.item.card.q)}">🔍 Zoom</button>
+            </div>
+          ` : ""}
           <div style="font-weight:700; margin-bottom:6px">#${m.num}. ${esc(m.item.card.q)}</div>
           ${m.item.card.c.map(a => `<div style="font-size:13px; color:var(--green); font-weight:600; display:flex; gap:6px"><span>+</span>${renderRichOptionHTML(a)}</div>`).join("")}
           ${m.item.card.x ? `<div style="margin-top:8px; font-size:12.5px; color:var(--muted)"><b>🧠 Yodlash:</b> ${esc(m.item.card.x.visual_tip || m.item.card.x.mnemonic || m.item.card.x.why)}</div>` : ""}
@@ -1555,9 +1714,12 @@
             ${c.img ? '<span class="badge badge-sky">🖼 Rasmli</span>' : ""}
             ${(c.occlusions && c.occlusions.length) ? `<span class="badge badge-amber">🎭 ${c.occlusions.length} stiker</span>` : ""}
           </div>
-          ${canEdit ? `<button class="btn btn-outline btn-sm" data-browse-edit="${c.id}">✎ Tahrirlash / Rasm</button>` : ""}
+          <div style="display:flex; gap:6px">
+            ${c.img ? `<button class="btn btn-outline btn-sm" data-btn-zoom="${esc(c.img)}" data-zoom-title="${esc(c.q)}">🔍 Zoom</button>` : ""}
+            ${canEdit ? `<button class="btn btn-outline btn-sm" data-browse-edit="${c.id}">✎ Tahrirlash</button>` : ""}
+          </div>
         </div>
-        ${c.img ? `<img src="${esc(c.img)}" data-zoom-src="${esc(c.img)}" class="opt-inline-img" style="max-width:260px; max-height:170px; margin-bottom:8px" loading="lazy" alt="Savol rasmi" />` : ""}
+        ${c.img ? `<img src="${esc(c.img)}" class="opt-inline-img" style="max-width:260px; max-height:170px; margin-bottom:8px" loading="lazy" alt="Savol rasmi" />` : ""}
         <div style="font-weight:700; font-size:14.5px; margin-bottom:8px">${esc(c.q)}</div>
         ${c.c.map(a => `<div style="font-size:13px; color:var(--green); font-weight:600; display:flex; gap:6px; margin-bottom:3px"><span>+</span>${renderRichOptionHTML(a)}</div>`).join("")}
         ${showWrong ? c.w.map(a => `<div style="font-size:12.5px; color:var(--muted); display:flex; gap:6px; margin-top:2px"><span>−</span>${renderRichOptionHTML(a)}</div>`).join("") : ""}
@@ -1614,15 +1776,12 @@
 
   function handleFileChosen(file) {
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      pendingUploadFile = { name: file.name, base64: reader.result };
-      $("dropZoneLabel").textContent = `✓ Tanlandi: ${file.name}`;
-      if (!$("inpDeckTitle").value) {
-        $("inpDeckTitle").value = file.name.replace(/\.(docx|txt)$/i, "");
-      }
-    };
-    reader.readAsDataURL(file);
+    const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+    pendingUploadFile = { name: file.name, file };
+    $("dropZoneLabel").textContent = `✓ Tanlandi: ${file.name} (${sizeMb} MB)`;
+    if (!$("inpDeckTitle").value) {
+      $("inpDeckTitle").value = file.name.replace(/\.(docx?|txt)$/i, "");
+    }
   }
 
   async function addPhotoFilesToStudio(fileList) {
@@ -1683,9 +1842,11 @@
 
     box.innerHTML = photoDrafts.map((d, idx) => `
       <div class="visual-draft-card" data-pd-id="${d.id}">
-        <div style="display:flex; flex-direction:column; gap:6px; align-items:center">
-          <img src="${esc(d.mediaUrl || d.dataUrl)}" class="visual-draft-thumb" data-pd-zoom="${d.id}" alt="Draft" />
+        <div style="display:flex; flex-direction:column; gap:5px; align-items:center">
+          <img src="${esc(d.mediaUrl || d.dataUrl)}" class="visual-draft-thumb" alt="Draft" />
           <span class="badge ${d.aiDone ? "badge-green" : "badge-muted"}">${d.aiDone ? "✨ AI tayyor" : `#${idx + 1}`}</span>
+          <button class="btn btn-outline btn-sm" style="width:100%; padding:3px 6px; font-size:11px" data-pd-clone="${d.id}" title="Shu 1 ta rasmga yana boshqa savol bog'lash (0 MB)">➕ Savol</button>
+          <button class="btn btn-outline btn-sm" style="width:100%; padding:3px 6px; font-size:11px" data-pd-zoom="${d.id}">🔍 Zoom</button>
           <button class="btn btn-danger btn-sm" style="width:100%; padding:3px 6px" data-pd-del="${d.id}">✕</button>
         </div>
         <div style="display:flex; flex-direction:column; gap:7px; min-width:0">
@@ -1696,6 +1857,28 @@
       </div>
     `).join("");
 
+    box.querySelectorAll("[data-pd-clone]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        syncPhotoDraftInputsFromDOM();
+        const id = btn.getAttribute("data-pd-clone");
+        const idx = photoDrafts.findIndex(x => x.id === id);
+        if (idx === -1) return;
+        const srcDraft = photoDrafts[idx];
+        photoDrafts.splice(idx + 1, 0, {
+          id: "pd_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+          dataUrl: srcDraft.dataUrl,
+          mediaUrl: srcDraft.mediaUrl,
+          q: "Shu rasmda yana qaysi qism / belgi so'ralgan?",
+          cText: "",
+          wText: "",
+          x: null,
+          aiDone: false,
+        });
+        showToast("➕ Shu rasmning o'ziga yangi savol bog'landi (qayta yuklanmaydi, 0 MB!)");
+        renderPhotoDraftsList();
+      });
+    });
+
     box.querySelectorAll("[data-pd-del]").forEach(btn => {
       btn.addEventListener("click", () => {
         syncPhotoDraftInputsFromDOM();
@@ -1704,11 +1887,11 @@
         renderPhotoDraftsList();
       });
     });
-    box.querySelectorAll("[data-pd-zoom]").forEach(img => {
-      img.addEventListener("click", () => {
-        const id = img.getAttribute("data-pd-zoom");
+    box.querySelectorAll("[data-pd-zoom]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-pd-zoom");
         const found = photoDrafts.find(x => x.id === id);
-        if (found) openImageZoom(found.mediaUrl || found.dataUrl, `Rasm #${id}`);
+        if (found) openImageZoom(found.mediaUrl || found.dataUrl, "Rasm");
       });
     });
   }
@@ -1803,21 +1986,27 @@
     });
 
     const finalCards = [];
+    const uploadedByDataUrl = new Map();
     for (let i = 0; i < photoDrafts.length; i++) {
       const d = photoDrafts[i];
       if (!d.mediaUrl && d.dataUrl) {
-        const { data: upRes } = await api("/api/media/upload", {
-          method: "POST",
-          body: JSON.stringify({ data_url: d.dataUrl }),
-        });
-        if (!upRes.ok || !upRes.media) {
-          btn.disabled = false;
-          btn.textContent = "Davom etish (Bazani nomlash va saqlash) →";
-          errEl.textContent = upRes.error || "Rasm yuklashda xatolik yuz berdi.";
-          errEl.classList.remove("hidden");
-          return;
+        if (uploadedByDataUrl.has(d.dataUrl)) {
+          d.mediaUrl = uploadedByDataUrl.get(d.dataUrl);
+        } else {
+          const { data: upRes } = await api("/api/media/upload", {
+            method: "POST",
+            body: JSON.stringify({ data_url: d.dataUrl }),
+          });
+          if (!upRes.ok || !upRes.media) {
+            btn.disabled = false;
+            btn.textContent = "Davom etish (Bazani nomlash va saqlash) →";
+            errEl.textContent = upRes.error || "Rasm yuklashda xatolik yuz berdi.";
+            errEl.classList.remove("hidden");
+            return;
+          }
+          d.mediaUrl = upRes.media.url;
+          uploadedByDataUrl.set(d.dataUrl, d.mediaUrl);
         }
-        d.mediaUrl = upRes.media.url;
       }
 
       const cList = d.cText.split(/\n|\|/).map(s => s.trim()).filter(Boolean);
@@ -1857,7 +2046,156 @@
       total: finalCards.length,
       multi: finalCards.filter(c => c.c.length > 1).length,
       images: finalCards.filter(c => c.img).length,
+      uniqueImages: new Set(finalCards.map(c => c.img).filter(Boolean)).size,
     });
+  }
+
+  async function buildPreviewPayloadForFile(fileObj, btn) {
+    const fname = fileObj.name || "baza.txt";
+    const f = fileObj.file;
+    const isDocx = /\.docx$/i.test(fname);
+    const isOldDoc = /\.doc$/i.test(fname);
+
+    if (isOldDoc) {
+      throw new Error("Eski Word (.doc) format aniqlandi! Word dasturida 'Сохранить как -> Документ Word (.docx)' qilib saqlab yuklang.");
+    }
+
+    if (!isDocx) {
+      const b64 = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onerror = () => reject(new Error("Faylni o'qishda xatolik"));
+        r.onload = () => resolve(r.result);
+        r.readAsDataURL(f);
+      });
+      return { filename: fname, content_base64: b64 };
+    }
+
+    // Client-side .docx ZIP unpack + deduplicated media upload (works for 20MB–100MB .docx on Vercel!)
+    btn.textContent = "⏳ Word (.docx) fayl ochilmoqda...";
+    let zip;
+    try {
+      zip = await unpackDocxZipEntries(f);
+    } catch (zErr) {
+      if (zErr && zErr.message === "NO_DECOMPRESSION_STREAM" && f.size < 3.1 * 1024 * 1024) {
+        const b64 = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onerror = () => reject(new Error("Faylni o'qishda xatolik"));
+          r.onload = () => resolve(r.result);
+          r.readAsDataURL(f);
+        });
+        return { filename: fname, content_base64: b64 };
+      }
+      throw zErr;
+    }
+
+    const docXmlBytes = await zip.readEntryBytes("word/document.xml");
+    if (!docXmlBytes) {
+      throw new Error("Word (.docx) ichidan matn topilmadi (word/document.xml yo'q).");
+    }
+    const decoder = new TextDecoder("utf-8");
+    const docXmlStr = decoder.decode(docXmlBytes);
+
+    const relsBytes = await zip.readEntryBytes("word/_rels/document.xml.rels");
+    const relsXmlStr = relsBytes ? decoder.decode(relsBytes) : "";
+
+    // Find only image files in word/media/* actually referenced by document.xml.rels
+    const referencedMediaPaths = [];
+    if (relsXmlStr) {
+      const relRegex = /<Relationship\b[^>]*>/gi;
+      let m;
+      while ((m = relRegex.exec(relsXmlStr)) !== null) {
+        const tag = m[0];
+        const typeM = /\bType="([^"]+)"/i.exec(tag);
+        const targetM = /\bTarget="([^"]+)"/i.exec(tag);
+        const idM = /\bId="([^"]+)"/i.exec(tag);
+        if (!typeM || !targetM || !idM) continue;
+        if (!typeM[1].toLowerCase().includes("image")) continue;
+        if (!docXmlStr.includes(`"${idM[1]}"`)) continue;
+        const normPath = normalizeDocxRelPath(targetM[1]);
+        if (normPath && zip.entries.has(normPath) && !referencedMediaPaths.includes(normPath)) {
+          referencedMediaPaths.push(normPath);
+        }
+      }
+    }
+
+    const mediaMap = {};
+    if (referencedMediaPaths.length > 0) {
+      // Deduplicate identical images by content hash before uploading!
+      const uniqueJobs = []; // [{ hash, paths: [], bytes, ext }]
+      const byHash = new Map();
+
+      for (const mPath of referencedMediaPaths) {
+        const ext = (mPath.split(".").pop() || "").toLowerCase();
+        if (ext === "wmf") continue;
+        const imgBytes = await zip.readEntryBytes(mPath);
+        if (!imgBytes || imgBytes.length < 320) continue;
+        const h = await hashBytesHex(imgBytes);
+        if (byHash.has(h)) {
+          byHash.get(h).paths.push(mPath);
+        } else {
+          const job = { hash: h, paths: [mPath], bytes: imgBytes, ext };
+          byHash.set(h, job);
+          uniqueJobs.push(job);
+        }
+      }
+
+      let doneCount = 0;
+      const totalUnique = uniqueJobs.length;
+      const CONCURRENCY = 4;
+      let cursor = 0;
+
+      async function worker() {
+        while (cursor < uniqueJobs.length) {
+          const job = uniqueJobs[cursor++];
+          btn.textContent = `⏳ Noyob rasmlar yuklanmoqda: ${doneCount + 1} / ${totalUnique}...`;
+
+          let dataUrlToSend = "";
+          if (job.ext === "emf") {
+            dataUrlToSend = "data:image/x-emf;base64," + uint8ToBase64(job.bytes);
+          } else {
+            const mimeMap = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp" };
+            const mime = mimeMap[job.ext] || "image/png";
+            const imgFile = new File([job.bytes], `img.${job.ext}`, { type: mime });
+            dataUrlToSend = await compressImageFile(imgFile, 1200, 0.82);
+          }
+
+          const { data: upRes } = await api("/api/media/upload", {
+            method: "POST",
+            body: JSON.stringify({ data_url: dataUrlToSend }),
+          });
+          if (upRes.ok && upRes.media && upRes.media.url) {
+            for (const p of job.paths) {
+              mediaMap[p] = upRes.media.url;
+            }
+          }
+          doneCount++;
+          btn.textContent = `⏳ Noyob rasmlar yuklandi: ${doneCount} / ${totalUnique}...`;
+        }
+      }
+
+      const workers = [];
+      for (let w = 0; w < Math.min(CONCURRENCY, uniqueJobs.length); w++) {
+        workers.push(worker());
+      }
+      await Promise.all(workers);
+    }
+
+    btn.textContent = "⏳ Savollar va mavzular ajratilmoqda...";
+    const gzXml = await gzipStringToBase64(docXmlStr);
+    if (gzXml) {
+      return {
+        filename: fname,
+        document_xml_gz_b64: gzXml,
+        rels_xml: relsXmlStr,
+        media_map: mediaMap,
+      };
+    }
+    return {
+      filename: fname,
+      document_xml: docXmlStr,
+      rels_xml: relsXmlStr,
+      media_map: mediaMap,
+    };
   }
 
   async function analyzeUploadedBaza() {
@@ -1873,16 +2211,35 @@
     btn.disabled = true;
     btn.textContent = "⏳ Tahlil qilinmoqda...";
 
+    let reqPayload;
+    try {
+      if (pendingUploadFile) {
+        const filePart = await buildPreviewPayloadForFile(pendingUploadFile, btn);
+        reqPayload = Object.assign({}, filePart, {
+          topic_mode: $("selTopicMode").value,
+          chunk_size: 30,
+          assume_first: $("chkAssumeFirst").checked,
+        });
+      } else {
+        reqPayload = {
+          filename: "matn_baza.txt",
+          raw_text: rawText,
+          topic_mode: $("selTopicMode").value,
+          chunk_size: 30,
+          assume_first: $("chkAssumeFirst").checked,
+        };
+      }
+    } catch (prepErr) {
+      btn.disabled = false;
+      btn.textContent = "🔍 Tahlil qilish va Mavzularga ajratish →";
+      $("upErr1").textContent = prepErr.message || "Faylni tayyorlashda xatolik.";
+      $("upErr1").classList.remove("hidden");
+      return;
+    }
+
     const { data } = await api("/api/baza/preview", {
       method: "POST",
-      body: JSON.stringify({
-        filename: pendingUploadFile ? pendingUploadFile.name : "matn_baza.txt",
-        content_base64: pendingUploadFile ? pendingUploadFile.base64 : null,
-        raw_text: pendingUploadFile ? null : rawText,
-        topic_mode: $("selTopicMode").value,
-        chunk_size: 30,
-        assume_first: $("chkAssumeFirst").checked,
-      }),
+      body: JSON.stringify(reqPayload),
     });
 
     btn.disabled = false;
@@ -1902,11 +2259,18 @@
       total: data.stats.total,
       multi: data.stats.multi_answer,
       images: data.stats.with_images || 0,
+      uniqueImages: data.stats.unique_images || 0,
     });
   }
 
-  function showUploadStep2Summary({ format, total, multi, images }) {
-    const imgChip = images > 0 ? ` · <b style="color:var(--sky)">🖼 ${images} tasi rasmli!</b>` : "";
+  function showUploadStep2Summary({ format, total, multi, images, uniqueImages }) {
+    let imgChip = "";
+    if (images > 0) {
+      const dedupNote = (uniqueImages && uniqueImages < images)
+        ? ` — atigi ${uniqueImages} ta noyob rasm saqlandi, xotira tejaldi!`
+        : "";
+      imgChip = ` · <b style="color:var(--sky)">🖼 ${images} tasi rasmli${dedupNote}</b>`;
+    }
     $("upPreviewSummary").innerHTML = `
       <b>✓ Muvaffaqiyatli tayyorlandi!</b> Format: <b>${esc(format)}</b> ·
       Jami <b>${total} ta</b> savol (<b>${multi} tasi</b> ko'p javobli${imgChip}) ·
@@ -2895,6 +3259,28 @@
     renderOcclusionDraftBoxes();
   });
   $("btnOcclSave").addEventListener("click", saveOcclusionMasks);
+
+  // Dedicated separate 🔍 Zoom button bindings (NO accidental tap-on-image or page pinch zoom!)
+  $("btnAnkiZoom").addEventListener("click", () => {
+    const c = currentStudyCard();
+    const src = findPrimaryZoomSrcForCard(c);
+    if (src) openImageZoom(src, c ? c.q : "Savol rasmi");
+  });
+  $("btnQuizZoom").addEventListener("click", () => {
+    const c = currentStudyCard();
+    const src = findPrimaryZoomSrcForCard(c);
+    if (src) openImageZoom(src, c ? c.q : "Savol rasmi");
+  });
+  $("btnExamZoom").addEventListener("click", () => {
+    const item = examQuestions[examPos];
+    const src = item ? findPrimaryZoomSrcForCard(item.card) : "";
+    if (src) openImageZoom(src, item.card.q || "Imtihon rasmi");
+  });
+  document.addEventListener("gesturestart", e => {
+    if ($("modalReceiptZoom").classList.contains("hidden")) {
+      e.preventDefault();
+    }
+  });
 
   // Lightbox Zoom bindings
   $("btnCloseZoom").addEventListener("click", () => $("modalReceiptZoom").classList.add("hidden"));

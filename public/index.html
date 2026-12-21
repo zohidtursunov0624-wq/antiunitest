@@ -2,7 +2,7 @@
 <html lang="uz">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#0b1120" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -289,6 +289,7 @@
                   <span class="badge badge-muted" id="ankiStateBadge">🆕 Yangi</span>
                 </div>
                 <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap">
+                  <button class="btn btn-outline btn-sm hidden" id="btnAnkiZoom" title="Rasmni alohida oynada kattalashtirish">🔍 Zoom</button>
                   <button class="btn btn-outline btn-sm hidden" id="btnAnkiOcclude" title="Rasm qismini yashirib yodlash">🎭 Yashirish</button>
                   <button class="btn btn-outline btn-sm hidden" id="btnAnkiEditCard" title="Savol yoki rasmni tahrirlash">✎</button>
                   <button class="btn btn-outline btn-sm" id="btnAnkiPrev">←</button>
@@ -307,7 +308,7 @@
                   👁 Javobni ko'rish
                 </button>
                 <div style="text-align:center; font-size:11.5px; color:var(--muted); margin-top:7px">
-                  iPhone'da chap/o'ngga suring (swipe) yoki rasm ustiga bosib kattalashtiring 🔍
+                  iPhone'da chap/o'ngga suring (swipe) · Rasmni kattalashtirish uchun tepadagi <b>🔍 Zoom</b> tugmasini bosing
                 </div>
               </div>
 
@@ -362,6 +363,7 @@
                 <span class="badge badge-amber" id="quizHintBadge">1 ta belgilang</span>
               </div>
               <div style="display:flex; gap:6px">
+                <button class="btn btn-outline btn-sm hidden" id="btnQuizZoom" title="Rasmni kattalashtirish">🔍 Zoom</button>
                 <button class="btn btn-outline btn-sm hidden" id="btnQuizEditCard" title="Savol yoki rasmni tahrirlash">✎</button>
                 <button class="btn btn-outline btn-sm" id="btnQuizStar">☆ Saqlash</button>
               </div>
@@ -400,7 +402,10 @@
             <div id="examActiveView" class="hidden">
               <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; flex-wrap:wrap; gap:8px">
                 <span class="badge badge-primary" id="examProgressBadge">Savol: 1 / 25</span>
-                <span class="badge badge-rose" id="examTimerBadge" style="font-size:13px">⏱ 25:00</span>
+                <div style="display:flex; align-items:center; gap:6px">
+                  <button class="btn btn-outline btn-sm hidden" id="btnExamZoom">🔍 Zoom</button>
+                  <span class="badge badge-rose" id="examTimerBadge" style="font-size:13px">⏱ 25:00</span>
+                </div>
               </div>
               <div id="examVisualWrap" class="visual-stage-wrap hidden"></div>
               <h2 id="examQText" style="font-size:17.5px; font-weight:800; margin-bottom:14px"></h2>

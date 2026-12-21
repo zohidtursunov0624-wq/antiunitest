@@ -475,7 +475,7 @@ button {
   width: auto;
   height: auto;
   object-fit: contain;
-  cursor: zoom-in;
+  cursor: default;
   user-select: none;
   -webkit-user-drag: none;
 }
@@ -552,7 +552,7 @@ button {
   margin: 4px 0;
   object-fit: contain;
   background: #070b14;
-  cursor: zoom-in;
+  cursor: default;
 }
 
 .ans-correct {
@@ -688,7 +688,7 @@ button {
   object-fit: cover;
   border: 1px solid var(--border);
   background: #070b14;
-  cursor: zoom-in;
+  cursor: default;
 }
 
 .table-wrap {

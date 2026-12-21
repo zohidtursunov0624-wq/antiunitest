@@ -1,4 +1,5 @@
 import base64
+import gzip
 import json
 import mimetypes
 import os
@@ -651,12 +652,24 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             filename = str(body.get("filename") or "baza.txt")
             b64 = body.get("content_base64")
             raw_text = body.get("raw_text")
+            doc_xml_str = body.get("document_xml")
+            doc_xml_gz_b64 = body.get("document_xml_gz_b64")
+            rels_xml_str = body.get("rels_xml")
+            media_map = body.get("media_map") if isinstance(body.get("media_map"), dict) else None
             topic_mode = str(body.get("topic_mode") or "auto")
             chunk_size = int(body.get("chunk_size") or 30)
             assume_first = bool(body.get("assume_first"))
 
+            doc_xml_bytes = None
+            if doc_xml_gz_b64:
+                doc_xml_bytes = gzip.decompress(base64.b64decode(str(doc_xml_gz_b64)))
+            elif doc_xml_str:
+                doc_xml_bytes = str(doc_xml_str).encode("utf-8")
+
+            rels_xml_bytes = str(rels_xml_str).encode("utf-8") if rels_xml_str else None
+
             file_bytes = None
-            if b64:
+            if b64 and not doc_xml_bytes:
                 if "," in str(b64) and str(b64).startswith("data:"):
                     b64 = str(b64).split(",", 1)[1]
                 file_bytes = base64.b64decode(b64)
@@ -671,6 +684,9 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 raw_text=raw_text,
                 assume_first_if_unmarked=assume_first,
                 image_saver=_docx_img_saver,
+                document_xml=doc_xml_bytes,
+                rels_xml=rels_xml_bytes,
+                media_map=media_map,
             )
             if not parsed.get("ok"):
                 self._send_json(400, parsed)
