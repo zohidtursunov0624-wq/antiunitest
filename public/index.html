@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b1120" />
+  <meta name="theme-color" content="#040711" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="AntiUniTest" />
@@ -13,7 +13,7 @@
   <link rel="apple-touch-icon" href="/icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
@@ -23,21 +23,40 @@
   <header class="navbar">
     <div class="navbar-inner">
       <div class="brand" id="navHomeBrand">
-        <span class="brand-logo">AU</span>
+        <span class="brand-logo" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <rect x="2.5" y="4" width="16" height="14" rx="3.5" stroke="#818cf8" stroke-width="1.6" fill="rgba(99,102,241,0.16)"/>
+            <path d="M5.5 11.5h3l1.7-3.8 2.4 7.1 1.9-4.5 1.3 1.2h3.7" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="19.5" cy="5.5" r="2.2" fill="#10b981"/>
+          </svg>
+        </span>
         <div>
           <div class="brand-title" id="uiPlatformName">AntiUniTest</div>
-          <div class="brand-sub" style="font-size:11px; color:var(--muted)" id="uiNavSub">Universal Baza • Rasmli Anki • Reyting</div>
+          <div class="brand-sub" style="font-size:11px; color:var(--muted); font-weight:600" id="uiNavSub">Keyingi Avlod Tibbiy & OTM Anki Ekotizimi</div>
         </div>
       </div>
 
       <div class="nav-actions">
-        <button class="btn btn-outline desktop-nav-only" id="btnNavLibrary">📚 Bazalar</button>
-        <button class="btn btn-outline desktop-nav-only" id="btnNavLeaderboard">🏆 Reyting</button>
-        <button class="btn btn-primary desktop-nav-only" id="btnNavUpload">➕ Baza / Rasm yuklash</button>
+        <div class="nav-pill-group desktop-nav-only">
+          <button class="btn btn-ghost btn-sm active-nav" id="btnNavLibrary">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            <span>Kutubxona</span>
+          </button>
+          <button class="btn btn-ghost btn-sm" id="btnNavLeaderboard">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+            <span>Reyting</span>
+          </button>
+        </div>
+        <button class="btn btn-primary btn-shimmer desktop-nav-only" id="btnNavUpload">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M12 5v14M5 12h14"/></svg>
+          <span>Baza / Rasm yuklash</span>
+        </button>
         <button class="btn btn-amber hidden desktop-nav-only" id="btnNavUpgrade">💎 24,990 so'm • Ochish</button>
-        <span class="badge badge-green hidden" id="badgePremium">💎 Premium</span>
+        <span class="badge badge-green hidden" id="badgePremium">💎 PRO</span>
         <button class="btn btn-outline hidden" id="btnNavAdmin">🛡 Admin</button>
-        <button class="btn btn-outline" id="btnThemeToggle" title="Kun / Tun rejimi">🌓</button>
+        <button class="btn btn-outline btn-icon" id="btnThemeToggle" title="Kun / Tun rejimi" aria-label="Kun va tun rejimi">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        </button>
         <button class="btn btn-outline" id="btnNavAuth">👤 Kirish</button>
       </div>
     </div>
@@ -54,45 +73,98 @@
         <button class="btn btn-amber" id="btnHeroApplyPromo">🔥 50% Chegirma bilan olish →</button>
       </div>
 
-      <div class="hero">
+      <div class="hero spotlight-surface">
         <div>
-          <span class="badge badge-violet" style="margin-bottom:10px">✨ Flagship MedTech Platform • Rasmli Anki, PDF & Kurs Papkalari</span>
+          <div class="hero-eyebrow">
+            <span class="live-dot"></span>
+            <span>Yangi Avlod Tibbiy & OTM Imtihon Ekotizimi</span>
+          </div>
           <h1 id="uiHeroTitle">Matnli va Rasmli bazalarni tashlang — o'zi mavzulashtirib, Anki qilib beradi!</h1>
           <p id="uiHeroSub">
-            Word (.docx rasmlari bilan), <b>PDF (matnli va skanerlangan!)</b>, .txt, shuningdek iPhone kamera/galereyadan <b>skrinshot va rasmli testlarni</b>
-            yuklab, <b>Kurs guruhlari (masalan 2-kurs) + Image Occlusion + AI Mnemonika + 🏆 Reyting</b> yordamida 3 barobar tez yodlang.
+            Word (<b>.docx</b> rasmlari bilan), <b>PDF</b> (matnli va skanerlangan!), <b>.txt</b> hamda iPhone skrinshotlarini yuklab,
+            <b>Kurs papkalari (2-kurs) + Image Occlusion + AI Vizual Mnemonika</b> orqali 3 barobar tez va zavq bilan yodlang.
           </p>
           <div class="hero-chips">
-            <span class="hero-chip">📄 Word + Rasmlar</span>
-            <span class="hero-chip">📕 PDF & Skaner</span>
-            <span class="hero-chip">📁 Kurs Papkalari</span>
-            <span class="hero-chip">🎭 Image Occlusion</span>
-            <span class="hero-chip">🤖 AI Mnemonika</span>
+            <span class="hero-chip">
+              <svg class="ico" style="color:#60a5fa" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
+              Word & PDF Avto-Tahlil
+            </span>
+            <span class="hero-chip">
+              <svg class="ico" style="color:#c4b5fd" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              Kurs Papkalari & Merge
+            </span>
+            <span class="hero-chip">
+              <svg class="ico" style="color:#fbbf24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+              Image Occlusion 2.0
+            </span>
+            <span class="hero-chip">
+              <svg class="ico" style="color:#34d399" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+              Gemini Vision AI
+            </span>
           </div>
-        </div>
-        <div class="hero-right">
+
+          <div class="hero-actions">
+            <button class="btn btn-primary btn-lg btn-shimmer" id="btnHeroUpload">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <span>Baza yuklash (.docx / .pdf)</span>
+            </button>
+            <button class="btn btn-green btn-lg" id="btnHeroPhotoUpload">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+              <span>Rasmli Test Studiyasi</span>
+            </button>
+            <button class="btn btn-amber btn-lg hidden" id="btnHeroBuy">💎 To'liq kirish</button>
+          </div>
+
           <div class="hero-bento">
             <div class="hero-kpi">
-              <span class="hero-kpi-lbl">✅ Yodlangan savol</span>
+              <span class="hero-kpi-lbl">Yodlangan</span>
               <span class="hero-kpi-val" style="color:var(--green)" id="kpiTotalMastered">0</span>
             </div>
             <div class="hero-kpi">
-              <span class="hero-kpi-lbl">⚡ Jami XP ball</span>
+              <span class="hero-kpi-lbl">Jami XP</span>
               <span class="hero-kpi-val" style="color:var(--amber)" id="kpiTotalXp">0</span>
             </div>
             <div class="hero-kpi">
-              <span class="hero-kpi-lbl">📚 Barcha bazalar</span>
+              <span class="hero-kpi-lbl">Bazalar</span>
               <span class="hero-kpi-val" style="color:var(--primary)" id="kpiTotalDecks">0</span>
             </div>
             <div class="hero-kpi">
-              <span class="hero-kpi-lbl">📁 Kurs / Guruhlar</span>
+              <span class="hero-kpi-lbl">Kurslar</span>
               <span class="hero-kpi-val" style="color:var(--violet)" id="kpiTotalGroups">0</span>
             </div>
           </div>
-          <div class="hero-actions">
-            <button class="btn btn-primary btn-lg" id="btnHeroUpload">➕ Baza yuklash</button>
-            <button class="btn btn-green btn-lg" id="btnHeroPhotoUpload">📸 Rasmli test</button>
-            <button class="btn btn-amber btn-lg hidden" id="btnHeroBuy">💎 To'liq kirish</button>
+        </div>
+
+        <!-- RIGHT: INTERACTIVE 3D LIVE ANKI SHOWCASE -->
+        <div class="hero-showcase-wrap">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:0 4px">
+            <span style="font-size:11.5px; font-weight:800; color:var(--muted); letter-spacing:0.03em">✨ JONLI INTERAKTIV KARTA</span>
+            <button type="button" class="btn btn-outline btn-sm" id="btnHeroNextDemo" style="padding:4px 10px; font-size:11px">↻ Keyingi namuna</button>
+          </div>
+
+          <div class="hero-demo-stack">
+            <div class="hero-demo-card" id="heroDemoCard" title="Javob va AI mnemonikani ko'rish uchun bosing">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap">
+                <div style="display:flex; gap:5px; align-items:center">
+                  <span class="badge badge-violet" id="heroDemoCourseBadge">📁 2-kurs</span>
+                  <span class="badge badge-primary" id="heroDemoSubjectBadge">Anatomiya</span>
+                </div>
+                <span class="badge badge-amber" id="heroDemoStateBadge">🎭 Image Occlusion</span>
+              </div>
+
+              <div class="hero-demo-diagram" id="heroDemoDiagram"></div>
+
+              <div style="font-weight:800; font-size:14.5px; line-height:1.38" id="heroDemoQ">
+                Yurakning chap bo'lmachasi va chap qorinchasi orasidagi #1 raqamli klapan qaysi?
+              </div>
+
+              <div id="heroDemoPrompt" style="margin-top:10px; display:flex; align-items:center; justify-content:space-between; font-size:11.5px; color:#93c5fd; font-weight:700">
+                <span>👆 Ustiga bosing — maska ochilib, AI mnemonika chiqadi!</span>
+                <span class="badge badge-green">+10 XP</span>
+              </div>
+
+              <div id="heroDemoAnswer" class="hero-demo-answer hidden"></div>
+            </div>
           </div>
         </div>
       </div>
@@ -103,9 +175,15 @@
           <!-- LIBRARY SEARCH & COURSE FOLDER TOOLBAR -->
           <div class="lib-toolbar">
             <div class="lib-search-row">
-              <input type="text" id="inpLibSearch" class="input" style="flex:1; min-width:190px" placeholder="🔍 Baza, fan yoki kurs (masalan: 2-kurs, Anatomiya) bo'yicha qidirish..." />
+              <div class="search-input-wrap">
+                <svg class="ico search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                <input type="text" id="inpLibSearch" class="input" placeholder="Baza, fan yoki kurs (masalan: 2-kurs, Anatomiya, Gistologiya)..." />
+              </div>
               <button class="btn btn-outline btn-sm" id="btnToggleSelectMode" title="Bir nechta bazani tanlab guruhlash yoki birlashtirish">☑ Tanlash</button>
-              <button class="btn btn-violet btn-sm" id="btnOpenOrganizeModal">📦 Guruhlash / Birlashtirish</button>
+              <button class="btn btn-violet btn-sm" id="btnOpenOrganizeModal">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6M9 14h6"/></svg>
+                <span>Guruhlash / Birlashtirish</span>
+              </button>
             </div>
             <div id="libCoursePills" class="course-pills"></div>
           </div>
@@ -347,10 +425,12 @@
               <h2 id="ankiQText" style="font-size:18.5px; font-weight:800; line-height:1.42; margin:12px 0 20px"></h2>
 
               <div id="ankiFrontBtnWrap">
-                <button class="btn btn-primary btn-lg" style="width:100%; padding:15px" id="btnAnkiReveal">
-                  👁 Javobni ko'rish
+                <button class="btn btn-primary btn-lg btn-shimmer" style="width:100%; padding:15px" id="btnAnkiReveal">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  <span>Javobni ochish</span>
+                  <span class="kbd-hint desktop-nav-only">Space</span>
                 </button>
-                <div style="text-align:center; font-size:11.5px; color:var(--muted); margin-top:7px">
+                <div style="text-align:center; font-size:11.5px; color:var(--muted); margin-top:8px">
                   iPhone'da chap/o'ngga suring (swipe) · Rasmni kattalashtirish uchun tepadagi <b>🔍 Zoom</b> tugmasini bosing
                 </div>
               </div>
@@ -664,18 +744,24 @@
 
   </main>
 
-  <!-- MOBILE BOTTOM TAB BAR (iPhone Ergonomics) -->
+  <!-- MOBILE FLOATING ISLAND DOCK (iOS 18 Ergonomics) -->
   <nav class="mobile-bottom-nav" id="mobileBottomNav">
     <button class="mob-nav-btn active" data-mobnav="library">
-      <span class="mob-ico">📚</span>
-      <span>Bazalar</span>
+      <span class="mob-ico">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+      </span>
+      <span>Kutubxona</span>
     </button>
     <button class="mob-nav-btn" data-mobnav="upload">
-      <span class="mob-ico">📸</span>
-      <span>Rasm / Baza</span>
+      <span class="mob-ico">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M12 8v8M8 12h8"/></svg>
+      </span>
+      <span>Yaratish</span>
     </button>
     <button class="mob-nav-btn" data-mobnav="leaderboard">
-      <span class="mob-ico">🏆</span>
+      <span class="mob-ico">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+      </span>
       <span>Reyting</span>
     </button>
     <button class="mob-nav-btn" data-mobnav="account" id="btnMobAccount">

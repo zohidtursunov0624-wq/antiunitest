@@ -502,16 +502,197 @@
   // ------------------------------------------------------------------
   // Theme & Telegram Mini App Init
   // ------------------------------------------------------------------
+  function syncThemeIcon() {
+    const isLight = document.documentElement.classList.contains("light");
+    const btn = $("btnThemeToggle");
+    if (btn) {
+      btn.innerHTML = isLight
+        ? `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`
+        : `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`;
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute("content", isLight ? "#f3f6fc" : "#040711");
+  }
+
   function initTheme() {
     if (localStorage.getItem(THEME_KEY) === "light") {
       document.documentElement.classList.add("light");
     }
+    syncThemeIcon();
     $("btnThemeToggle").addEventListener("click", () => {
       document.documentElement.classList.toggle("light");
       const isLight = document.documentElement.classList.contains("light");
       localStorage.setItem(THEME_KEY, isLight ? "light" : "dark");
-      const metaTheme = document.querySelector('meta[name="theme-color"]');
-      if (metaTheme) metaTheme.setAttribute("content", isLight ? "#f1f5f9" : "#0b1120");
+      syncThemeIcon();
+    });
+  }
+
+  // Pointer-tracking spotlight halo + XP celebration confetti burst
+  function initSpotlightTracking() {
+    let rafId = 0;
+    document.addEventListener("pointermove", e => {
+      if (e.pointerType === "touch") return;
+      const target = e.target && e.target.closest ? e.target.closest(".deck-card, .spotlight-surface") : null;
+      if (!target || rafId) return;
+      const cx = e.clientX;
+      const cy = e.clientY;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const rect = target.getBoundingClientRect();
+        target.style.setProperty("--mx", `${Math.round(cx - rect.left)}px`);
+        target.style.setProperty("--my", `${Math.round(cy - rect.top)}px`);
+      });
+    }, { passive: true });
+  }
+
+  function spawnXpBurst(anchorEl, label = "+10 XP") {
+    if (!anchorEl || !anchorEl.getBoundingClientRect) return;
+    const rect = anchorEl.getBoundingClientRect();
+    const ox = rect.left + rect.width / 2;
+    const oy = rect.top + Math.min(24, rect.height / 2);
+
+    const badge = document.createElement("div");
+    badge.className = "xp-float-badge";
+    badge.textContent = `⚡ ${label}`;
+    badge.style.left = `${ox}px`;
+    badge.style.top = `${oy}px`;
+    document.body.appendChild(badge);
+    setTimeout(() => badge.remove(), 880);
+
+    const colors = ["#34d399", "#60a5fa", "#a78bfa", "#fbbf24", "#fb7185"];
+    for (let i = 0; i < 14; i++) {
+      const dot = document.createElement("div");
+      dot.className = "confetti-dot";
+      dot.style.background = colors[i % colors.length];
+      dot.style.left = `${ox}px`;
+      dot.style.top = `${oy}px`;
+      document.body.appendChild(dot);
+      const angle = (Math.PI * 2 * i) / 14 + (Math.random() - 0.5) * 0.35;
+      const dist = 36 + Math.random() * 48;
+      const dx = Math.cos(angle) * dist;
+      const dy = Math.sin(angle) * dist - 14;
+      const rot = Math.round((Math.random() - 0.5) * 260);
+      requestAnimationFrame(() => {
+        dot.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) rotate(${rot}deg) scale(0.3)`;
+        dot.style.opacity = "0";
+      });
+      setTimeout(() => dot.remove(), 760);
+    }
+  }
+
+  // Interactive 3D Hero Live Flashcard Showcase
+  const HERO_DEMOS = [
+    {
+      course: "📁 2-kurs",
+      subject: "Anatomiya",
+      mode: "🎭 Image Occlusion",
+      q: "Yurakning chap bo'lmachasi va chap qorinchasi orasidagi #1 raqamli klapan qaysi?",
+      maskedLabel: "? #1 Klapan",
+      unmaskedLabel: "✓ Mitral (2 tabaqali)",
+      answer: "Ikki tabaqali (Mitral) klapan",
+      mnemonic: "🧠 Vizual assotsiatsiya: «Mitral shlyapa 2 shoxli — Chap yurakda joylashgan!» (O'ng tomonda esa 3 tabaqali Trikuspidal).",
+      svg: `
+        <svg width="240" height="118" viewBox="0 0 240 118" fill="none">
+          <rect x="28" y="14" width="84" height="40" rx="12" fill="rgba(59,130,246,0.16)" stroke="#60a5fa" stroke-width="1.5"/>
+          <text x="70" y="38" fill="#93c5fd" font-size="11" font-weight="700" text-anchor="middle">O'ng bo'lmacha</text>
+          <rect x="128" y="14" width="84" height="40" rx="12" fill="rgba(244,63,94,0.18)" stroke="#fb7185" stroke-width="1.5"/>
+          <text x="170" y="38" fill="#fda4af" font-size="11" font-weight="700" text-anchor="middle">Chap bo'lmacha</text>
+          <rect x="28" y="66" width="84" height="40" rx="12" fill="rgba(59,130,246,0.1)" stroke="#3b82f6" stroke-width="1.5"/>
+          <text x="70" y="90" fill="#93c5fd" font-size="11" font-weight="700" text-anchor="middle">O'ng qorincha</text>
+          <rect x="128" y="66" width="84" height="40" rx="12" fill="rgba(244,63,94,0.12)" stroke="#f43f5e" stroke-width="1.5"/>
+          <text x="170" y="90" fill="#fda4af" font-size="11" font-weight="700" text-anchor="middle">Chap qorincha</text>
+          <line x1="70" y1="54" x2="70" y2="66" stroke="#38bdf8" stroke-width="3" stroke-linecap="round"/>
+          <line x1="170" y1="54" x2="170" y2="66" stroke="#34d399" stroke-width="3" stroke-linecap="round"/>
+        </svg>`,
+      pillPos: "right: 22px; top: 46px;",
+    },
+    {
+      course: "📁 2-kurs",
+      subject: "Gistologiya",
+      mode: "🖼 Rasmli Sxema",
+      q: "Oshqozon fundal bezi sxemasida xlorid kislota (HCl) ishlab chiqaruvchi #3 hujayra qaysi?",
+      maskedLabel: "? #3 Hujayra",
+      unmaskedLabel: "✓ Parietal (3)",
+      answer: "Parietal (oksin) hujayralar — #3",
+      mnemonic: "👁 Sxemada 2 soniyada tanish: bez devori tashqarisiga bo'rtib turgan yirik pushti uchburchak hujayra = Parietal (devoroldi = HCl)!",
+      svg: `
+        <svg width="240" height="118" viewBox="0 0 240 118" fill="none">
+          <path d="M95 12v82c0 9 7 15 16 15s16-6 16-15V12" stroke="#a78bfa" stroke-width="12" stroke-linecap="round" opacity="0.35"/>
+          <path d="M95 12v82c0 9 7 15 16 15s16-6 16-15V12" stroke="#c4b5fd" stroke-width="2.2" stroke-linecap="round"/>
+          <circle cx="83" cy="30" r="8" fill="rgba(56,189,248,0.35)" stroke="#38bdf8" stroke-width="1.5"/>
+          <text x="64" y="34" fill="#7dd3fc" font-size="10" font-weight="700">#2</text>
+          <circle cx="136" cy="58" r="13" fill="rgba(244,63,94,0.38)" stroke="#fb7185" stroke-width="2"/>
+          <circle cx="84" cy="84" r="10" fill="rgba(139,92,246,0.38)" stroke="#a78bfa" stroke-width="1.5"/>
+          <text x="63" y="88" fill="#c4b5fd" font-size="10" font-weight="700">#4</text>
+        </svg>`,
+      pillPos: "right: 26px; top: 45px;",
+    },
+    {
+      course: "📁 2-kurs",
+      subject: "Biokimyo",
+      mode: "🤖 AI Mnemonika",
+      q: "Mitoxondriya ichki membranasida H+ gradiyenti hisobiga ATF sintezlovchi kompleks qaysi?",
+      maskedLabel: "? V-Kompleks",
+      unmaskedLabel: "✓ F0F1 ATF-sintaza",
+      answer: "V-kompleks (F0F1 ATF-sintaza)",
+      mnemonic: "⚡ F0 — proton o'tkazuvchi kanal ('O' harfi teshik/kanalga o'xshaydi), F1 — matriksga qaragan katalitik boshcha!",
+      svg: `
+        <svg width="240" height="118" viewBox="0 0 240 118" fill="none">
+          <line x1="18" y1="54" x2="222" y2="54" stroke="#34d399" stroke-width="2" stroke-dasharray="5 4" opacity="0.6"/>
+          <line x1="18" y1="68" x2="222" y2="68" stroke="#34d399" stroke-width="2" stroke-dasharray="5 4" opacity="0.6"/>
+          <rect x="44" y="42" width="28" height="36" rx="8" fill="rgba(59,130,246,0.3)" stroke="#60a5fa" stroke-width="1.5"/>
+          <text x="58" y="64" fill="#bfdbfe" font-size="11" font-weight="800" text-anchor="middle">I</text>
+          <rect x="86" y="44" width="28" height="34" rx="8" fill="rgba(139,92,246,0.3)" stroke="#a78bfa" stroke-width="1.5"/>
+          <text x="100" y="64" fill="#ddd6fe" font-size="11" font-weight="800" text-anchor="middle">III</text>
+          <rect x="152" y="40" width="32" height="34" rx="7" fill="rgba(16,185,129,0.32)" stroke="#34d399" stroke-width="1.8"/>
+          <circle cx="168" cy="91" r="14" fill="rgba(245,158,11,0.28)" stroke="#fbbf24" stroke-width="1.8"/>
+        </svg>`,
+      pillPos: "right: 22px; top: 44px;",
+    },
+  ];
+  let heroDemoIdx = 0;
+  let heroDemoRevealed = false;
+
+  function renderHeroInteractiveDemo() {
+    const cardEl = $("heroDemoCard");
+    if (!cardEl) return;
+    const item = HERO_DEMOS[heroDemoIdx % HERO_DEMOS.length];
+    $("heroDemoCourseBadge").textContent = item.course;
+    $("heroDemoSubjectBadge").textContent = item.subject;
+    $("heroDemoStateBadge").textContent = item.mode;
+    $("heroDemoQ").textContent = item.q;
+    $("heroDemoDiagram").innerHTML =
+      item.svg +
+      `<span class="demo-occl-pill ${heroDemoRevealed ? "unmasked" : "masked"}" style="${item.pillPos}">${esc(heroDemoRevealed ? item.unmaskedLabel : item.maskedLabel)}</span>`;
+
+    $("heroDemoPrompt").classList.toggle("hidden", heroDemoRevealed);
+    const ansBox = $("heroDemoAnswer");
+    ansBox.classList.toggle("hidden", !heroDemoRevealed);
+    if (heroDemoRevealed) {
+      ansBox.innerHTML = `
+        <div style="font-weight:800; color:#34d399; margin-bottom:4px">✓ ${esc(item.answer)}</div>
+        <div style="color:var(--text-soft)">${esc(item.mnemonic)}</div>
+      `;
+    }
+  }
+
+  function initHeroInteractiveDemo() {
+    const cardEl = $("heroDemoCard");
+    const nextBtn = $("btnHeroNextDemo");
+    if (!cardEl || !nextBtn) return;
+    renderHeroInteractiveDemo();
+    cardEl.addEventListener("click", () => {
+      heroDemoRevealed = !heroDemoRevealed;
+      haptic("light");
+      renderHeroInteractiveDemo();
+      if (heroDemoRevealed) spawnXpBurst(cardEl, "+10 XP");
+    });
+    nextBtn.addEventListener("click", e => {
+      e.stopPropagation();
+      heroDemoIdx = (heroDemoIdx + 1) % HERO_DEMOS.length;
+      heroDemoRevealed = false;
+      haptic("light");
+      renderHeroInteractiveDemo();
     });
   }
 
@@ -593,6 +774,8 @@
 
   async function bootApp() {
     initTheme();
+    initSpotlightTracking();
+    initHeroInteractiveDemo();
     await initTelegramMiniApp();
     await refreshConfigState();
     await Promise.all([loadLibraryDecks(), loadHomeLeaderboard()]);
@@ -674,6 +857,9 @@
     $("viewStudy").classList.toggle("hidden", viewName !== "study");
     $("viewAdmin").classList.toggle("hidden", viewName !== "admin");
 
+    $("btnNavLibrary").classList.toggle("active-nav", viewName === "library" || viewName === "study");
+    $("btnNavLeaderboard").classList.toggle("active-nav", viewName === "leaderboard");
+
     document.querySelectorAll("[data-mobnav]").forEach(btn => {
       const nav = btn.getAttribute("data-mobnav");
       btn.classList.toggle("active", nav === viewName || (viewName === "study" && nav === "library"));
@@ -685,6 +871,33 @@
   // Library, Course Folders & Deck Organization
   // ------------------------------------------------------------------
   const COURSE_PRESETS = ["1-kurs", "2-kurs", "3-kurs", "4-kurs", "5-kurs", "Yakuniy"];
+
+  function subjectEmblemHTML(subject, groupName) {
+    const key = ((subject || "") + "|" + (groupName || "")).toLowerCase();
+    if (/anat|kardio|yurak|suyak|ichki/.test(key)) {
+      return `<div class="subject-emblem" style="--emblem-bg:rgba(244,63,94,0.14); --emblem-fg:#fb7185; --emblem-border:rgba(244,63,94,0.3)">
+        <svg class="ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/><path d="M3.22 12H9.5l1.5-3 2 5.5 1.5-2.5h4.28"/></svg>
+      </div>`;
+    }
+    if (/gist|sitolog|embr|mikro|pat/.test(key)) {
+      return `<div class="subject-emblem" style="--emblem-bg:rgba(139,92,246,0.16); --emblem-fg:#c4b5fd; --emblem-border:rgba(139,92,246,0.32)">
+        <svg class="ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 18h8"/><path d="M3 22h18"/><path d="M14 22a7 7 0 1 0 0-14h-1"/><path d="M9 14h2"/><path d="M9 12a2 2 0 0 1-2-2V6h6v4a2 2 0 0 1-2 2Z"/><path d="M12 6V3a1 1 0 0 0-1-1H9a1 1 0 0 0-1 1v3"/></svg>
+      </div>`;
+    }
+    if (/bio|kimyo|ferment|genet/.test(key)) {
+      return `<div class="subject-emblem" style="--emblem-bg:rgba(16,185,129,0.15); --emblem-fg:#34d399; --emblem-border:rgba(16,185,129,0.3)">
+        <svg class="ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 2v7.31"/><path d="M14 9.3V1.99"/><path d="M8.5 2h7"/><path d="M14 9.3a6.5 6.5 0 1 1-4 0"/><path d="M5.52 16h12.96"/></svg>
+      </div>`;
+    }
+    if (/farm|dori|toksik/.test(key)) {
+      return `<div class="subject-emblem" style="--emblem-bg:rgba(245,158,11,0.15); --emblem-fg:#fbbf24; --emblem-border:rgba(245,158,11,0.3)">
+        <svg class="ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/></svg>
+      </div>`;
+    }
+    return `<div class="subject-emblem">
+      <svg class="ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M9 7h6M9 11h4"/></svg>
+    </div>`;
+  }
 
   function deckAccentGradient(subject, groupName) {
     const key = ((subject || "") + "|" + (groupName || "")).toLowerCase();
@@ -880,17 +1093,19 @@
       const idsAttr = items.map(d => d.id).join(",");
 
       html += `
-        <div class="course-folder-card">
+        <div class="course-folder-card spotlight-surface">
           <div class="course-folder-head">
             <div class="course-folder-title-wrap">
-              <div class="course-folder-icon">📁</div>
+              <div class="course-folder-icon">
+                <svg class="ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              </div>
               <div style="min-width:0">
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
-                  <h3 style="font-size:16px; font-weight:800">${esc(grp)}</h3>
+                  <h3 style="font-size:17px; font-weight:800; letter-spacing:-0.02em">${esc(grp)}</h3>
                   <span class="badge badge-violet">${items.length} ta fan</span>
                   <span class="badge badge-muted">${totCards} savol · ${pctM}%</span>
                 </div>
-                <div class="progress-track" style="max-width:260px; margin-top:6px; height:5px">
+                <div class="progress-track" style="max-width:270px; margin-top:7px; height:6px">
                   <div class="progress-fill-green" style="width:${pctM}%"></div>
                   <div class="progress-fill-amber" style="width:${pctL}%"></div>
                 </div>
@@ -898,7 +1113,7 @@
             </div>
             <div class="course-folder-actions">
               ${items.length >= 2 ? `<button class="btn btn-violet btn-sm" data-folder-merge="${esc(idsAttr)}" data-folder-name="${esc(grp)}" title="Shu papkadagi barcha fanlarni 1 ta bazaga birlashtirish">🔀 Birlashtirish</button>` : ""}
-              ${canManageFolder ? `<button class="btn btn-outline btn-sm" data-folder-rename="${esc(grp)}" title="Guruh nomini tahrirlash">✎</button>` : ""}
+              ${canManageFolder ? `<button class="btn btn-outline btn-sm" data-folder-rename="${esc(grp)}" title="Guruh nomini tahrirlash">✎ Nomlash</button>` : ""}
               <button class="btn btn-outline btn-sm" data-folder-toggle="${esc(folderKey)}">${isCollapsed ? "▸ Ochish" : "▾ Yig'ish"}</button>
             </div>
           </div>
@@ -1031,14 +1246,17 @@
       <div class="deck-card ${isChecked ? "selected-deck" : ""}" style="--deck-accent: ${accent}">
         <div>
           <div class="deck-card-top">
-            <div style="min-width:0; flex:1">
-              <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap; margin-bottom:8px">
-                ${groupBadge}
-                <span class="badge badge-primary">${esc(d.subject || "Umumiy")}</span>
-                ${imgBadge}
+            <div style="display:flex; gap:11px; align-items:flex-start; min-width:0; flex:1">
+              ${subjectEmblemHTML(d.subject, d.group_name)}
+              <div style="min-width:0; flex:1">
+                <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap; margin-bottom:7px">
+                  ${groupBadge}
+                  <span class="badge badge-primary">${esc(d.subject || "Umumiy")}</span>
+                  ${imgBadge}
+                </div>
+                <h3 style="font-size:15.5px; font-weight:800; line-height:1.34; letter-spacing:-0.015em; margin-bottom:4px">${esc(d.title)}</h3>
+                ${d.description ? `<p style="font-size:12px; color:var(--muted); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden">${esc(d.description)}</p>` : ""}
               </div>
-              <h3 style="font-size:15.5px; font-weight:800; line-height:1.35; margin-bottom:5px">${esc(d.title)}</h3>
-              ${d.description ? `<p style="font-size:12px; color:var(--muted); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden">${esc(d.description)}</p>` : ""}
             </div>
             <div style="display:flex; flex-direction:column; align-items:flex-end; gap:6px; flex-shrink:0">
               ${deckSelectMode ? `<input type="checkbox" class="deck-select-chk" data-pick-deck="${d.id}" ${isChecked ? "checked" : ""} />` : buildProgressRingSVG(pctM)}
@@ -1046,9 +1264,9 @@
           </div>
         </div>
 
-        <div style="display:flex; flex-direction:column; gap:10px">
+        <div style="display:flex; flex-direction:column; gap:11px">
           <div>
-            <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); margin-bottom:5px">
+            <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); margin-bottom:6px">
               <span>${d.total_topics} mavzu · ${d.total_cards} savol</span>
               <span style="color:var(--green); font-weight:700">${mast}/${d.total_cards} yodlandi</span>
             </div>
@@ -1059,10 +1277,15 @@
           </div>
 
           <div style="display:flex; gap:6px; align-items:center">
-            <button class="btn btn-primary" style="flex:1" data-open-deck="${d.id}">🚀 Boshlash</button>
-            <button class="btn btn-outline btn-icon" data-share-deck="${d.id}" title="Ulashish">🔗</button>
-            ${(isPersonal || d.can_edit) ? `<button class="btn btn-outline btn-icon" data-edit-deck="${d.id}" title="Bazani tahrirlash">✎</button>` : ""}
-            ${(isPersonal || d.can_edit) ? `<button class="btn btn-danger btn-icon" data-del-deck="${d.id}" title="O'chirish">🗑</button>` : ""}
+            <button class="btn btn-primary deck-start-btn" style="flex:1" data-open-deck="${d.id}">
+              <span>Boshlash</span>
+              <span class="arrow-glide">→</span>
+            </button>
+            <button class="btn btn-outline btn-icon" data-share-deck="${d.id}" title="Ulashish">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+            </button>
+            ${(isPersonal || d.can_edit) ? `<button class="btn btn-outline btn-icon" data-edit-deck="${d.id}" title="Bazani tahrirlash"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg></button>` : ""}
+            ${(isPersonal || d.can_edit) ? `<button class="btn btn-danger btn-icon" data-del-deck="${d.id}" title="O'chirish"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg></button>` : ""}
           </div>
         </div>
       </div>
@@ -1072,6 +1295,23 @@
   // ------------------------------------------------------------------
   // Leaderboard
   // ------------------------------------------------------------------
+  function userInitials(name) {
+    const parts = String(name || "T").trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return "T";
+    return parts.length >= 2 ? (parts[0][0] + parts[1][0]).toUpperCase() : parts[0].slice(0, 2).toUpperCase();
+  }
+
+  function avatarBg(seed) {
+    const grads = [
+      "linear-gradient(135deg, #3b82f6, #6366f1)",
+      "linear-gradient(135deg, #8b5cf6, #ec4899)",
+      "linear-gradient(135deg, #10b981, #0ea5e9)",
+      "linear-gradient(135deg, #f59e0b, #ef4444)",
+      "linear-gradient(135deg, #06b6d4, #3b82f6)",
+    ];
+    return grads[Math.abs(Number(seed || 0)) % grads.length];
+  }
+
   function rankMedal(r) {
     if (r === 1) return "🥇 1";
     if (r === 2) return "🥈 2";
@@ -1109,11 +1349,15 @@
 
     box.innerHTML = leaders.slice(0, 7).map(u => `
       <div class="lb-row ${u.is_me ? "me" : ""}">
-        <div style="display:flex; align-items:center; gap:8px; min-width:0">
-          <span style="font-weight:800; width:34px">${rankMedal(u.rank)}</span>
-          <span style="font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis">
-            ${esc(u.full_name)} ${u.is_paid ? "💎" : ""}
-          </span>
+        <div style="display:flex; align-items:center; gap:9px; min-width:0">
+          <span style="font-weight:800; width:30px; font-size:12px">${rankMedal(u.rank)}</span>
+          <span class="avatar-circle" style="background:${avatarBg(u.user_id || u.rank)}">${esc(userInitials(u.full_name))}</span>
+          <div style="min-width:0">
+            <div style="font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis">
+              ${esc(u.full_name)} ${u.is_paid ? "💎" : ""}
+            </div>
+            <div style="font-size:10.5px; color:var(--muted)">⚡ ${u.xp} XP</div>
+          </div>
         </div>
         <div style="text-align:right; flex-shrink:0">
           <span class="badge badge-green">${u.mastered} ta</span>
@@ -1168,12 +1412,18 @@
       return;
     }
 
-    podium.innerHTML = leaders.slice(0, 3).map((u, idx) => `
-      <div class="podium-card podium-${idx + 1}">
-        <div style="font-size:28px; margin-bottom:4px">${idx === 0 ? "🥇" : idx === 1 ? "🥈" : "🥉"}</div>
-        <div style="font-weight:800; font-size:15.5px">${esc(u.full_name)} ${u.is_paid ? "💎" : ""}</div>
-        <div style="font-size:21px; font-weight:900; color:var(--green); margin:6px 0">${u.mastered} ta yodlangan</div>
-        <div style="font-size:12px; color:var(--muted)">${u.learning} ta jarayonda · <b>${u.xp} XP</b></div>
+    const top3 = leaders.slice(0, 3);
+    const podiumOrder = top3.length === 3 ? [top3[1], top3[0], top3[2]] : top3;
+    podium.innerHTML = podiumOrder.map(u => `
+      <div class="podium-card podium-${u.rank}">
+        <div style="font-size:28px; margin-bottom:6px">${u.rank === 1 ? "👑" : u.rank === 2 ? "🥈" : "🥉"}</div>
+        <div class="avatar-circle avatar-lg" style="background:${avatarBg(u.user_id || u.rank)}">${esc(userInitials(u.full_name))}</div>
+        <div style="font-weight:800; font-size:16px">${esc(u.full_name)} ${u.is_paid ? "💎" : ""}</div>
+        <div style="font-size:22px; font-weight:900; color:var(--green); margin:6px 0">${u.mastered} ta yodlangan</div>
+        <div style="display:flex; justify-content:center; gap:6px; flex-wrap:wrap; margin-top:4px">
+          <span class="badge badge-amber">⚡ ${u.xp} XP</span>
+          <span class="badge badge-muted">${u.learning} jarayonda</span>
+        </div>
       </div>
     `).join("");
 
@@ -1724,17 +1974,20 @@
 
   function explainHTML(x, regenCardId = 0) {
     const canRegen = Boolean(regenCardId && activeDeckData && activeDeckData.deck.can_edit && currentUser);
-    const wrongList = (x.wrong || []).map(w => `<li style="margin-bottom:3px">${esc(w)}</li>`).join("");
+    const wrongList = (x.wrong || []).map(w => `<li style="margin-bottom:4px">${esc(w)}</li>`).join("");
     return `
-      <div style="border:1px solid var(--primary); background:var(--primary-soft); border-radius:12px; padding:13px 15px; font-size:13.5px; display:flex; flex-direction:column; gap:9px">
+      <div class="ai-logic-vault">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px">
-          <div style="font-size:11.5px; font-weight:800; color:var(--primary)">💡 SHU SAVOL UCHUN ALOHIDA YODLASH LOGIKASI</div>
-          ${canRegen ? `<button class="btn btn-outline btn-sm" style="padding:2px 8px; font-size:11px" data-regen-exp="${regenCardId}" title="AI orqali yangi yodlash logikasi yozdirish">↻ Yangilash</button>` : ""}
+          <div style="display:flex; align-items:center; gap:6px; font-size:11.5px; font-weight:800; color:#a5b4fc; letter-spacing:0.03em">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+            <span>AI VIZUAL YODLASH LOGIKASI</span>
+          </div>
+          ${canRegen ? `<button class="btn btn-outline btn-sm" style="padding:3px 9px; font-size:11px" data-regen-exp="${regenCardId}" title="AI orqali yangi yodlash logikasi yozdirish">↻ Yangilash</button>` : ""}
         </div>
-        <div><b>🎯 Kalit belgi va Nega to'g'ri:</b> ${esc(x.why)}</div>
-        ${x.visual_tip ? `<div style="padding:9px 11px; border-radius:9px; background:var(--sky-soft); border:1px solid rgba(14,165,233,0.45)"><b>👁 Rasmda va raqamda 2 soniyada tanish siri:</b> ${esc(x.visual_tip)}</div>` : ""}
-        ${x.mnemonic ? `<div style="padding:9px 11px; border-radius:9px; background:var(--green-soft); border:1px solid rgba(16,185,129,0.4)"><b>🧠 Oson yodlash (Assotsiatsiya):</b> ${esc(x.mnemonic)}</div>` : ""}
-        ${wrongList ? `<div style="color:var(--muted); font-size:12.5px"><b>Chalg'ituvchi variantlar nega xato:</b><ul style="margin:5px 0 0 18px">${wrongList}</ul></div>` : ""}
+        <div style="line-height:1.52"><b>🎯 Kalit belgi va Nega to'g'ri:</b> ${esc(x.why)}</div>
+        ${x.visual_tip ? `<div style="padding:10px 12px; border-radius:11px; background:var(--sky-soft); border:1px solid rgba(14,165,233,0.38)"><b>👁 Rasmda 2 soniyada tanish siri:</b> ${esc(x.visual_tip)}</div>` : ""}
+        ${x.mnemonic ? `<div style="padding:10px 12px; border-radius:11px; background:var(--green-soft); border:1px solid rgba(16,185,129,0.38)"><b>🧠 Oson yodlash (Assotsiatsiya):</b> ${esc(x.mnemonic)}</div>` : ""}
+        ${wrongList ? `<div style="color:var(--muted); font-size:12.5px"><b>Chalg'ituvchi variantlar tahlili:</b><ul style="margin:5px 0 0 18px">${wrongList}</ul></div>` : ""}
       </div>`;
   }
 
@@ -1838,6 +2091,8 @@
       card.srs.due = now + 3 * 86400;
       sessionRight++;
       saveCardSrs(card);
+      const easyBtn = document.querySelector('[data-agrade="3"]');
+      if (easyBtn) spawnXpBurst(easyBtn, "+10 XP");
     }
 
     renderTopicsSidebar();
@@ -1977,6 +2232,7 @@
       fb.style.background = "var(--green-soft)";
       fb.style.border = "1px solid var(--green)";
       fb.innerHTML = `<b style="color:var(--green)">✓ 100% To'g'ri! (+XP Reytingga qo'shildi)</b>`;
+      spawnXpBurst(fb, "+10 XP");
       saveCardSrs(card);
     } else {
       haptic("error");
