@@ -157,6 +157,22 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             return get_user_by_token(auth[7:].strip())
         return None
 
+    def _require_pro_upload(self, user: Optional[Dict[str, Any]], login_msg: str = "Baza yuklash uchun avval tizimga kiring.") -> bool:
+        if not user:
+            self._send_json(401, {"ok": False, "error": login_msg})
+            return False
+        if not user.get("is_paid") and not user.get("is_admin"):
+            self._send_json(
+                403,
+                {
+                    "ok": False,
+                    "code": "PRO_REQUIRED",
+                    "error": "💎 Baza yuklash faqat PRO obunasi borlar uchun ochiq! Davom etish uchun PRO obunani faollashtiring.",
+                },
+            )
+            return False
+        return True
+
     def _base_url(self) -> str:
         proto = self.headers.get("X-Forwarded-Proto") or ("https" if os.environ.get("VERCEL") else "http")
         host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "localhost:8000"
@@ -578,8 +594,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/media/upload":
-            if not user:
-                self._send_json(401, {"ok": False, "error": "Rasm yuklash uchun tizimga kiring."})
+            if not self._require_pro_upload(user, "Rasm yuklash uchun tizimga kiring."):
                 return
             data_url = str(body.get("data_url") or "")
             deck_id_raw = body.get("deck_id")
@@ -597,8 +612,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/baza/vision-parse":
-            if not user:
-                self._send_json(401, {"ok": False, "error": "Rasmdan test chiqarish uchun tizimga kiring."})
+            if not self._require_pro_upload(user, "Rasmdan test chiqarish uchun tizimga kiring."):
                 return
             data_url = str(body.get("data_url") or "")
             mode = str(body.get("mode") or "auto")
@@ -648,8 +662,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/baza/preview":
-            if not user:
-                self._send_json(401, {"ok": False, "error": "Baza yuklash uchun avval tizimga kiring (3 soniya oladi)."})
+            if not self._require_pro_upload(user, "Baza yuklash uchun avval tizimga kiring (3 soniya oladi)."):
                 return
             filename = str(body.get("filename") or "baza.txt")
             b64 = body.get("content_base64")
@@ -715,8 +728,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/baza/save":
-            if not user:
-                self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
+            if not self._require_pro_upload(user, "Avval tizimga kiring."):
                 return
             title = str(body.get("title") or "Mening bazam").strip()
             subject = str(body.get("subject") or "Umumiy").strip()
@@ -823,8 +835,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
 
         m_append = re.match(r"^/api/decks/(\d+)/append$", path)
         if m_append:
-            if not user:
-                self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
+            if not self._require_pro_upload(user, "Avval tizimga kiring."):
                 return
             did = int(m_append.group(1))
             topics_payload = body.get("topics") or []
@@ -844,8 +855,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
 
         m_add_cards = re.match(r"^/api/decks/(\d+)/cards$", path)
         if m_add_cards:
-            if not user:
-                self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
+            if not self._require_pro_upload(user, "Avval tizimga kiring."):
                 return
             self._handle_add_cards_to_deck(int(m_add_cards.group(1)), user, body)
             return

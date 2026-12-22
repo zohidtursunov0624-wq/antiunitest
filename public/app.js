@@ -358,6 +358,12 @@
     const rawText = await res.text();
     try {
       const data = JSON.parse(rawText);
+      if (res.status === 403 && data && data.code === "PRO_REQUIRED") {
+        if ($("modalPay") && $("modalPay").classList.contains("hidden")) {
+          openPayModal(featuredPromo ? featuredPromo.code : "");
+        }
+        if (data.error) showToast(data.error);
+      }
       return { status: res.status, data };
     } catch (e) {
       if (res.status === 413) {
@@ -2486,7 +2492,12 @@
   function openUploadModal(initialTab = "doc", appendDeckObj = null) {
     if (!currentUser) {
       openAuthModal(true);
-      showToast("Baza yoki rasm yuklash uchun 3 soniyada ro'yxatdan o'ting!");
+      showToast("💎 Baza yuklash faqat PRO obunachilar uchun! Avval tizimga kiring.");
+      return;
+    }
+    if (!currentUser.is_paid && !currentUser.is_admin) {
+      openPayModal(featuredPromo ? featuredPromo.code : "");
+      showToast("💎 Baza yuklash faqat PRO obunasi borlar uchun ochiq!");
       return;
     }
     appendTargetDeckId = appendDeckObj ? Number(appendDeckObj.id) : 0;

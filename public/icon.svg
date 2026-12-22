@@ -1,26 +1,31 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0f172a"/>
-      <stop offset="50%" stop-color="#1e1b4b"/>
-      <stop offset="100%" stop-color="#064e3b"/>
+    <linearGradient id="auBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#060d20"/>
+      <stop offset="55%" stop-color="#131c44"/>
+      <stop offset="100%" stop-color="#082a33"/>
     </linearGradient>
-    <linearGradient id="orb" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="auFrame" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#60a5fa"/>
-      <stop offset="52%" stop-color="#818cf8"/>
+      <stop offset="50%" stop-color="#818cf8"/>
       <stop offset="100%" stop-color="#34d399"/>
     </linearGradient>
-    <linearGradient id="pulse" x1="0%" y1="0%" x2="100%" y2="0%">
+    <linearGradient id="auApex" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#bfdbfe"/>
+    </linearGradient>
+    <linearGradient id="auPulse" x1="0%" y1="50%" x2="100%" y2="50%">
       <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="50%" stop-color="#a78bfa"/>
+      <stop offset="55%" stop-color="#34d399"/>
       <stop offset="100%" stop-color="#10b981"/>
     </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="124" fill="url(#bg)"/>
-  <rect x="18" y="18" width="476" height="476" rx="108" fill="none" stroke="url(#orb)" stroke-opacity="0.42" stroke-width="6"/>
-  <rect x="96" y="114" width="276" height="254" rx="38" transform="rotate(-7 234 241)" fill="#3b82f6" fill-opacity="0.22" stroke="#60a5fa" stroke-opacity="0.4" stroke-width="5"/>
-  <rect x="118" y="124" width="286" height="262" rx="40" fill="#0f172a" fill-opacity="0.88" stroke="url(#orb)" stroke-width="10"/>
-  <path d="M156 266h46l24-58 34 108 28-72 20 22h56" fill="none" stroke="url(#pulse)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="394" cy="134" r="30" fill="#10b981"/>
-  <circle cx="394" cy="134" r="14" fill="#ecfdf5"/>
+  <rect width="512" height="512" rx="126" fill="url(#auBg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="none" stroke="url(#auFrame)" stroke-opacity="0.45" stroke-width="6"/>
+  <rect x="88" y="96" width="286" height="314" rx="44" transform="rotate(-7 231 253)" fill="#3b82f6" fill-opacity="0.16" stroke="#60a5fa" stroke-opacity="0.35" stroke-width="5"/>
+  <rect x="120" y="102" width="282" height="312" rx="46" fill="#080f24" fill-opacity="0.92" stroke="url(#auFrame)" stroke-width="8"/>
+  <path d="M186 346 L262 158 L338 346" fill="none" stroke="url(#auApex)" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M168 274 H216 L236 232 L262 316 L284 256 L298 274 H356" fill="none" stroke="url(#auPulse)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M396 92 L404 114 L426 122 L404 130 L396 152 L388 130 L366 122 L388 114 Z" fill="#34d399"/>
+  <circle cx="396" cy="122" r="8" fill="#ecfdf5"/>
 </svg>
