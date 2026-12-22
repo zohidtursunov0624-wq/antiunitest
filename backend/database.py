@@ -796,7 +796,7 @@ def get_featured_promo(base_price_uzs: int) -> Optional[Dict[str, Any]]:
             SELECT code, max_uses, used_count, discount_percent
             FROM promo_codes
             WHERE is_active = 1 AND is_featured = 1 AND used_count < max_uses
-            ORDER BY id DESC LIMIT 1
+            ORDER BY discount_percent DESC, id ASC LIMIT 1
             """
         )
         if not row:

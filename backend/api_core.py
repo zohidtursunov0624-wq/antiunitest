@@ -1105,8 +1105,6 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 with DB_LOCK:
                     db = get_db()
                     try:
-                        if is_featured:
-                            db.execute("UPDATE promo_codes SET is_featured = 0 WHERE is_featured = 1")
                         db.execute(
                             """
                             INSERT INTO promo_codes (code, max_uses, used_count, discount_percent, is_featured, is_active, created_at)
@@ -1129,8 +1127,6 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 with DB_LOCK:
                     db = get_db()
                     try:
-                        if make_feat:
-                            db.execute("UPDATE promo_codes SET is_featured = 0 WHERE is_featured = 1")
                         db.execute("UPDATE promo_codes SET is_featured = ? WHERE id = ?", (make_feat, pid))
                         db.commit()
                     finally:
