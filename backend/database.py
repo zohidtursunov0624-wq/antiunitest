@@ -305,6 +305,7 @@ SCHEMA_TABLES_COMMON = [
         owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         title TEXT NOT NULL,
         subject TEXT NOT NULL DEFAULT 'Umumiy',
+        group_name TEXT NOT NULL DEFAULT '',
         description TEXT NOT NULL DEFAULT '',
         is_public INTEGER NOT NULL DEFAULT 0,
         share_code TEXT NOT NULL UNIQUE,
@@ -434,6 +435,8 @@ def ensure_db_ready() -> None:
 
             # Migrations: AI cache, Image tests, Occlusion, Telegram auth, Discount Promos, BIGINT due_step
             if db.is_pg:
+                db.execute("ALTER TABLE decks ADD COLUMN IF NOT EXISTS group_name TEXT NOT NULL DEFAULT ''")
+                db.execute("CREATE INDEX IF NOT EXISTS idx_decks_group ON decks(group_name)")
                 db.execute("ALTER TABLE cards ADD COLUMN IF NOT EXISTS explain_json TEXT NOT NULL DEFAULT ''")
                 db.execute("ALTER TABLE cards ADD COLUMN IF NOT EXISTS image_url TEXT NOT NULL DEFAULT ''")
                 db.execute("ALTER TABLE cards ADD COLUMN IF NOT EXISTS occlusion_json TEXT NOT NULL DEFAULT ''")
@@ -445,6 +448,11 @@ def ensure_db_ready() -> None:
                 db.execute("ALTER TABLE payment_requests ADD COLUMN IF NOT EXISTS promo_code TEXT NOT NULL DEFAULT ''")
                 db.execute("ALTER TABLE srs_progress ALTER COLUMN due_step TYPE BIGINT")
             else:
+                cols_d = [r["name"] for r in db.fetchall("PRAGMA table_info(decks)")]
+                if "group_name" not in cols_d:
+                    db.execute("ALTER TABLE decks ADD COLUMN group_name TEXT NOT NULL DEFAULT ''")
+                db.execute("CREATE INDEX IF NOT EXISTS idx_decks_group ON decks(group_name)")
+
                 cols_c = [r["name"] for r in db.fetchall("PRAGMA table_info(cards)")]
                 if "explain_json" not in cols_c:
                     db.execute("ALTER TABLE cards ADD COLUMN explain_json TEXT NOT NULL DEFAULT ''")
@@ -910,24 +918,29 @@ def save_deck_with_topics(
     is_public: bool,
     source_format: str,
     topics_payload: List[Dict[str, Any]],
+    group_name: str = "",
 ) -> Dict[str, Any]:
     now = int(time.time())
     share_code = secrets.token_urlsafe(7)
     total_cards = sum(len(t.get("cards", [])) for t in topics_payload)
     total_topics = len(topics_payload)
+    clean_title = title.strip() or "Yangi baza"
+    clean_subject = subject.strip() or "Umumiy"
+    clean_group = group_name.strip()
 
     with DB_LOCK:
         db = get_db()
         try:
             deck_id = db.insert_id(
                 """
-                INSERT INTO decks (owner_id, title, subject, description, is_public, share_code, source_format, total_cards, total_topics, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO decks (owner_id, title, subject, group_name, description, is_public, share_code, source_format, total_cards, total_topics, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     owner_id,
-                    title.strip() or "Yangi baza",
-                    subject.strip() or "Umumiy",
+                    clean_title,
+                    clean_subject,
+                    clean_group,
                     description.strip(),
                     1 if is_public else 0,
                     share_code,
@@ -988,12 +1001,267 @@ def save_deck_with_topics(
             db.commit()
             return {
                 "id": deck_id,
-                "title": title,
-                "subject": subject,
+                "title": clean_title,
+                "subject": clean_subject,
+                "group_name": clean_group,
                 "share_code": share_code,
                 "total_cards": total_cards,
                 "total_topics": total_topics,
             }
+        finally:
+            db.close()
+
+
+def append_topics_to_deck(
+    deck_id: int,
+    actor_id: int,
+    topics_payload: List[Dict[str, Any]],
+    is_admin: bool = False,
+) -> Dict[str, Any]:
+    """Appends extra parsed topics/cards into an existing deck while preserving existing topics and SRS state."""
+    with DB_LOCK:
+        db = get_db()
+        try:
+            deck = db.fetchone("SELECT id, owner_id, total_cards, total_topics FROM decks WHERE id = ?", (deck_id,))
+            if not deck:
+                raise LookupError("Baza topilmadi.")
+            if deck["owner_id"] != actor_id and not is_admin:
+                raise PermissionError("Ruxsat yo'q.")
+
+            max_t = db.fetchone("SELECT COALESCE(MAX(position), 0) AS mp FROM topics WHERE deck_id = ?", (deck_id,))
+            max_c = db.fetchone("SELECT COALESCE(MAX(position), 0) AS mp FROM cards WHERE deck_id = ?", (deck_id,))
+            t_pos = int(max_t["mp"] or 0) + 1
+            global_pos = int(max_c["mp"] or 0) + 1
+            linked_media_ids: List[int] = []
+            added_cards = 0
+
+            for topic in topics_payload:
+                t_cards = topic.get("cards") or []
+                if not t_cards:
+                    continue
+                topic_id = db.insert_id(
+                    "INSERT INTO topics (deck_id, position, title, card_count) VALUES (?, ?, ?, ?)",
+                    (deck_id, t_pos, str(topic.get("title") or f"{t_pos}-mavzu").strip(), len(t_cards)),
+                )
+                t_pos += 1
+                card_rows = []
+                for card in t_cards:
+                    img_url = str(card.get("img") or card.get("image_url") or "").strip()
+                    occl_raw = card.get("occlusions") or card.get("occlusion") or []
+                    occl_str = json.dumps(occl_raw, ensure_ascii=False) if occl_raw else ""
+                    exp_raw = card.get("x") or card.get("explain") or None
+                    exp_str = json.dumps(exp_raw, ensure_ascii=False) if isinstance(exp_raw, dict) and exp_raw.get("why") else ""
+                    for mid in _collect_media_ids_from_card(card):
+                        if mid not in linked_media_ids:
+                            linked_media_ids.append(mid)
+                    card_rows.append(
+                        (
+                            deck_id,
+                            topic_id,
+                            global_pos,
+                            str(card.get("q") or "").strip(),
+                            json.dumps(card.get("c") or [], ensure_ascii=False),
+                            json.dumps(card.get("w") or [], ensure_ascii=False),
+                            str(card.get("n") or ""),
+                            exp_str,
+                            img_url,
+                            occl_str,
+                        )
+                    )
+                    global_pos += 1
+                    added_cards += 1
+                db.executemany(
+                    """
+                    INSERT INTO cards (deck_id, topic_id, position, question, correct_json, wrong_json, note, explain_json, image_url, occlusion_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    card_rows,
+                )
+
+            for mid in linked_media_ids:
+                db.execute(
+                    "UPDATE media_files SET deck_id = ? WHERE id = ? AND (deck_id IS NULL OR owner_id = ?)",
+                    (deck_id, mid, actor_id),
+                )
+
+            recalculate_deck_counts(db, deck_id)
+            updated = db.fetchone("SELECT total_cards, total_topics FROM decks WHERE id = ?", (deck_id,))
+            db.commit()
+            return {
+                "deck_id": deck_id,
+                "added_cards": added_cards,
+                "total_cards": int(updated["total_cards"] or 0),
+                "total_topics": int(updated["total_topics"] or 0),
+            }
+        finally:
+            db.close()
+
+
+def merge_decks_into_one(
+    actor_id: int,
+    deck_ids: List[int],
+    title: str,
+    subject: str = "",
+    group_name: str = "",
+    description: str = "",
+    is_public: bool = False,
+    delete_originals: bool = False,
+    is_admin: bool = False,
+    is_paid: bool = False,
+) -> Dict[str, Any]:
+    """
+    Combines 2+ decks (e.g. Gistologiya + Anatomiya + Biokimyo -> '2-kurs') into one unified deck,
+    preserving chapters, embedded media, occlusions, AI explanations, and the user's SRS progress.
+    """
+    unique_ids: List[int] = []
+    for raw_id in deck_ids:
+        did = int(raw_id)
+        if did > 0 and did not in unique_ids:
+            unique_ids.append(did)
+    if len(unique_ids) < 2:
+        raise ValueError("Birlashtirish uchun kamida 2 ta baza tanlang.")
+
+    now = int(time.time())
+    share_code = secrets.token_urlsafe(7)
+
+    with DB_LOCK:
+        db = get_db()
+        try:
+            src_decks: List[Dict[str, Any]] = []
+            for did in unique_ids:
+                drow = db.fetchone("SELECT * FROM decks WHERE id = ?", (did,))
+                if not drow:
+                    raise LookupError(f"#{did} baza topilmadi.")
+                is_owner = drow["owner_id"] == actor_id
+                if not drow["is_public"] and not is_owner and not is_admin:
+                    raise PermissionError(f"'{drow['title']}' bazasini o'qish ruxsati yo'q.")
+                if not is_owner and not is_paid and not is_admin:
+                    raise PermissionError("Umumiy bazalarni birlashtirish uchun Premium faol bo'lishi kerak.")
+                if delete_originals and not is_owner and not is_admin:
+                    raise PermissionError(f"'{drow['title']}' bazasini o'chirish faqat muallifga ruxsat etilgan.")
+                src_decks.append(drow)
+
+            clean_title = title.strip() or " + ".join(d["title"] for d in src_decks)[:120]
+            clean_subject = subject.strip() or (group_name.strip() or "Birlashtirilgan kurs")
+            clean_group = group_name.strip()
+            clean_desc = description.strip() or ("Birlashtirilgan fanlar: " + ", ".join(d["title"] for d in src_decks))
+
+            new_deck_id = db.insert_id(
+                """
+                INSERT INTO decks (owner_id, title, subject, group_name, description, is_public, share_code, source_format, total_cards, total_topics, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
+                """,
+                (
+                    actor_id,
+                    clean_title,
+                    clean_subject,
+                    clean_group,
+                    clean_desc,
+                    1 if (is_public and is_admin) else 0,
+                    share_code,
+                    "Birlashtirilgan",
+                    now,
+                ),
+            )
+
+            t_pos = 1
+            global_pos = 1
+            srs_copies: List[Tuple[int, int, int, int, int, int, int, int]] = []
+
+            for drow in src_decks:
+                src_topics = db.fetchall(
+                    "SELECT * FROM topics WHERE deck_id = ? ORDER BY position ASC, id ASC",
+                    (drow["id"],),
+                )
+                multi_topics = len(src_topics) > 1
+                srs_rows = db.fetchall(
+                    "SELECT card_id, box, starred, errors, due_step, updated_at FROM srs_progress WHERE user_id = ? AND deck_id = ?",
+                    (actor_id, drow["id"]),
+                )
+                srs_map = {r["card_id"]: r for r in srs_rows}
+
+                for st in src_topics:
+                    scards = db.fetchall(
+                        """
+                        SELECT id, question, correct_json, wrong_json, note, explain_json, image_url, occlusion_json
+                        FROM cards
+                        WHERE topic_id = ?
+                        ORDER BY position ASC, id ASC
+                        """,
+                        (st["id"],),
+                    )
+                    if not scards:
+                        continue
+                    raw_t_title = (st.get("title") or "").strip()
+                    src_label = (drow.get("title") or "Baza").strip()
+                    if not multi_topics and raw_t_title.lower() in ("umumiy", "1-mavzu", "barcha savollar", ""):
+                        merged_t_title = src_label
+                    elif raw_t_title.lower().startswith(src_label.lower()):
+                        merged_t_title = raw_t_title
+                    else:
+                        merged_t_title = f"{src_label} · {raw_t_title}"
+
+                    new_topic_id = db.insert_id(
+                        "INSERT INTO topics (deck_id, position, title, card_count) VALUES (?, ?, ?, ?)",
+                        (new_deck_id, t_pos, merged_t_title, len(scards)),
+                    )
+                    t_pos += 1
+
+                    for sc in scards:
+                        new_card_id = db.insert_id(
+                            """
+                            INSERT INTO cards (deck_id, topic_id, position, question, correct_json, wrong_json, note, explain_json, image_url, occlusion_json)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                new_deck_id,
+                                new_topic_id,
+                                global_pos,
+                                sc["question"],
+                                sc["correct_json"],
+                                sc["wrong_json"],
+                                sc["note"],
+                                sc.get("explain_json") or "",
+                                sc.get("image_url") or "",
+                                sc.get("occlusion_json") or "",
+                            ),
+                        )
+                        global_pos += 1
+                        old_srs = srs_map.get(sc["id"])
+                        if old_srs:
+                            srs_copies.append(
+                                (
+                                    actor_id,
+                                    new_card_id,
+                                    new_deck_id,
+                                    int(old_srs["box"]),
+                                    int(old_srs["starred"]),
+                                    int(old_srs["errors"]),
+                                    int(old_srs["due_step"]),
+                                    int(old_srs["updated_at"]),
+                                )
+                            )
+
+            if srs_copies:
+                db.executemany(
+                    """
+                    INSERT INTO srs_progress (user_id, card_id, deck_id, box, starred, errors, due_step, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    srs_copies,
+                )
+
+            if delete_originals:
+                # Re-attach media blobs to merged deck BEFORE deleting source decks so ON DELETE CASCADE won't drop images!
+                for did in unique_ids:
+                    db.execute("UPDATE media_files SET deck_id = ? WHERE deck_id = ?", (new_deck_id, did))
+                for did in unique_ids:
+                    db.execute("DELETE FROM decks WHERE id = ?", (did,))
+
+            recalculate_deck_counts(db, new_deck_id)
+            created = db.fetchone("SELECT * FROM decks WHERE id = ?", (new_deck_id,))
+            db.commit()
+            return created
         finally:
             db.close()
 

@@ -11,6 +11,18 @@
   let publicDecks = [];
   let myDecks = [];
 
+  // Library Filter, Course Folders & Organize/Merge State
+  let libSearchQuery = "";
+  let activeCourseFilter = "__ALL__"; // "__ALL__" | "__UNGROUPED__" | "<group_name>"
+  let deckSelectMode = false;
+  let selectedDeckIds = new Set();
+  const collapsedCourseFolders = new Set();
+  let editingDeckData = null; // { deck, topics } for #modalDeckEdit
+  let appendTargetDeckId = 0; // >0 when #modalUpload appends into existing deck
+  let organizeSelectedIds = new Set();
+  let organizeActiveMode = "group"; // group | merge
+  let mergeTitleEditedManually = false;
+
   // Active Study State
   let activeDeckData = null; // { deck, topics, cards, has_full_access, demo_limit, locked_count }
   let selectedTopicId = 0;   // 0 = all topics
@@ -670,22 +682,119 @@
   }
 
   // ------------------------------------------------------------------
-  // Library & Decks
+  // Library, Course Folders & Deck Organization
   // ------------------------------------------------------------------
+  const COURSE_PRESETS = ["1-kurs", "2-kurs", "3-kurs", "4-kurs", "5-kurs", "Yakuniy"];
+
+  function deckAccentGradient(subject, groupName) {
+    const key = ((subject || "") + "|" + (groupName || "")).toLowerCase();
+    if (/anat|kardio|yurak|suyak/.test(key)) return "linear-gradient(90deg, #f43f5e, #fb7185)";
+    if (/gist|sitolog|embr/.test(key)) return "linear-gradient(90deg, #8b5cf6, #6366f1)";
+    if (/bio|kimyo|ferment/.test(key)) return "linear-gradient(90deg, #10b981, #14b8a6)";
+    if (/farm|dori/.test(key)) return "linear-gradient(90deg, #f59e0b, #f97316)";
+    if (/pat|mikro|infek/.test(key)) return "linear-gradient(90deg, #0ea5e9, #3b82f6)";
+    const palettes = [
+      "linear-gradient(90deg, #3b82f6, #6366f1)",
+      "linear-gradient(90deg, #8b5cf6, #ec4899)",
+      "linear-gradient(90deg, #10b981, #3b82f6)",
+      "linear-gradient(90deg, #06b6d4, #6366f1)",
+      "linear-gradient(90deg, #f59e0b, #ef4444)",
+    ];
+    let h = 0;
+    for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
+    return palettes[h % palettes.length];
+  }
+
+  function buildProgressRingSVG(pct) {
+    const r = 17;
+    const circ = 2 * Math.PI * r;
+    const clamped = Math.max(0, Math.min(100, pct));
+    const offset = circ - (clamped / 100) * circ;
+    return `
+      <div class="ring-wrap" title="O'zlashtirish: ${clamped}%">
+        <svg class="ring-svg" viewBox="0 0 44 44">
+          <circle class="ring-bg" cx="22" cy="22" r="${r}"></circle>
+          <circle class="ring-fg" cx="22" cy="22" r="${r}" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"></circle>
+        </svg>
+        <span class="ring-pct">${clamped}%</span>
+      </div>
+    `;
+  }
+
+  function collectKnownGroups() {
+    const found = new Set();
+    publicDecks.concat(myDecks).forEach(d => {
+      const g = (d.group_name || "").trim();
+      if (g) found.add(g);
+    });
+    const list = Array.from(found);
+    const dl = $("dlCourseGroups");
+    if (dl) {
+      const mergedSuggestions = Array.from(new Set([...list, ...COURSE_PRESETS]));
+      dl.innerHTML = mergedSuggestions.map(g => `<option value="${esc(g)}"></option>`).join("");
+    }
+    return list;
+  }
+
+  function renderQuickCourseChips(containerId, targetInputId) {
+    const box = $(containerId);
+    if (!box) return;
+    const groups = Array.from(new Set([...collectKnownGroups(), ...COURSE_PRESETS])).slice(0, 8);
+    box.innerHTML = groups.map(g => `
+      <button type="button" class="course-pill" data-pick-group="${esc(g)}">📁 ${esc(g)}</button>
+    `).join("");
+    box.querySelectorAll("[data-pick-group]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const inp = $(targetInputId);
+        if (inp) {
+          inp.value = btn.getAttribute("data-pick-group") || "";
+          inp.focus();
+        }
+      });
+    });
+  }
+
+  function syncBulkDockUI() {
+    const cnt = selectedDeckIds.size;
+    $("btnToggleSelectMode").textContent = deckSelectMode ? `✓ Tanlash (${cnt})` : "☑ Tanlash";
+    $("btnToggleSelectMode").classList.toggle("btn-violet", deckSelectMode);
+    $("btnToggleSelectMode").classList.toggle("btn-outline", !deckSelectMode);
+    $("bulkSelectCount").textContent = `${cnt} ta baza tanlandi`;
+    $("bulkSelectDock").classList.toggle("hidden", !deckSelectMode || cnt === 0);
+  }
+
+  function updateHeroBentoMetrics() {
+    const allDecks = publicDecks.concat(myDecks);
+    const groups = collectKnownGroups();
+    const totalMast = allDecks.reduce((acc, d) => acc + (d.mastered_cards || 0), 0);
+    const totalLearn = allDecks.reduce((acc, d) => acc + (d.learning_cards || 0), 0);
+    $("kpiTotalDecks").textContent = String(allDecks.length);
+    $("kpiTotalGroups").textContent = String(groups.length);
+    $("kpiTotalMastered").textContent = String(totalMast);
+    if (!$("kpiTotalXp").getAttribute("data-from-lb")) {
+      $("kpiTotalXp").textContent = String(totalMast * 10 + totalLearn * 3);
+    }
+  }
+
   async function loadLibraryDecks() {
     const { data } = await api("/api/decks");
     if (!data.ok) return;
     publicDecks = data.public_decks || [];
     myDecks = data.my_decks || [];
 
-    $("pubDecksCount").textContent = `${publicDecks.length} ta baza`;
-    $("publicDecksGrid").innerHTML = publicDecks.length
-      ? publicDecks.map(d => renderDeckCardHTML(d, false)).join("")
-      : `<div class="card" style="color:var(--muted); font-size:13px">Hozircha umumiy bazalar yo'q.</div>`;
+    const existingIds = new Set(publicDecks.concat(myDecks).map(d => d.id));
+    Array.from(selectedDeckIds).forEach(id => {
+      if (!existingIds.has(id)) selectedDeckIds.delete(id);
+    });
 
-    const showMy = Boolean(currentUser && myDecks.length > 0);
-    $("myDecksSection").classList.toggle("hidden", !showMy);
-    $("myDecksGrid").innerHTML = myDecks.map(d => renderDeckCardHTML(d, true)).join("");
+    const knownGroups = collectKnownGroups();
+    if (activeCourseFilter !== "__ALL__" && activeCourseFilter !== "__UNGROUPED__" && !knownGroups.includes(activeCourseFilter)) {
+      activeCourseFilter = "__ALL__";
+    }
+
+    updateHeroBentoMetrics();
+    renderCourseFilterPills();
+    renderLibrarySections();
 
     const selLb = $("selLbDeckFilter");
     const prevVal = selLb.value;
@@ -693,20 +802,211 @@
       publicDecks.map(d => `<option value="${d.id}">📚 ${esc(d.title)}</option>`).join("") +
       myDecks.map(d => `<option value="${d.id}">📁 ${esc(d.title)}</option>`).join("");
     selLb.value = prevVal;
+  }
 
+  function renderCourseFilterPills() {
+    const box = $("libCoursePills");
+    if (!box) return;
+    const allDecks = myDecks.concat(publicDecks);
+    const counts = new Map();
+    let ungroupedCnt = 0;
+    allDecks.forEach(d => {
+      const g = (d.group_name || "").trim();
+      if (g) counts.set(g, (counts.get(g) || 0) + 1);
+      else ungroupedCnt++;
+    });
+
+    const pills = [
+      `<button class="course-pill ${activeCourseFilter === "__ALL__" ? "active" : ""}" data-cfilter="__ALL__">📚 Barchasi (${allDecks.length})</button>`,
+    ];
+    Array.from(counts.entries()).forEach(([grp, cnt]) => {
+      pills.push(`<button class="course-pill ${activeCourseFilter === grp ? "active" : ""}" data-cfilter="${esc(grp)}">📁 ${esc(grp)} (${cnt})</button>`);
+    });
+    if (counts.size > 0 && ungroupedCnt > 0) {
+      pills.push(`<button class="course-pill ${activeCourseFilter === "__UNGROUPED__" ? "active" : ""}" data-cfilter="__UNGROUPED__">📄 Guruhsiz (${ungroupedCnt})</button>`);
+    }
+
+    box.innerHTML = pills.join("");
+    box.querySelectorAll("[data-cfilter]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        activeCourseFilter = btn.getAttribute("data-cfilter") || "__ALL__";
+        renderCourseFilterPills();
+        renderLibrarySections();
+      });
+    });
+  }
+
+  function filterDecksList(list) {
+    const q = (libSearchQuery || "").trim().toLowerCase();
+    return list.filter(d => {
+      const g = (d.group_name || "").trim();
+      if (activeCourseFilter === "__UNGROUPED__" && g) return false;
+      if (activeCourseFilter !== "__ALL__" && activeCourseFilter !== "__UNGROUPED__" && g !== activeCourseFilter) return false;
+      if (!q) return true;
+      return (
+        (d.title || "").toLowerCase().includes(q) ||
+        (d.subject || "").toLowerCase().includes(q) ||
+        g.toLowerCase().includes(q) ||
+        (d.description || "").toLowerCase().includes(q)
+      );
+    });
+  }
+
+  function renderGroupedDeckCollection(decks, isPersonal, sectionKey) {
+    if (!decks.length) return "";
+    const groupMap = new Map();
+    const ungrouped = [];
+
+    decks.forEach(d => {
+      const g = (d.group_name || "").trim();
+      if (g) {
+        if (!groupMap.has(g)) groupMap.set(g, []);
+        groupMap.get(g).push(d);
+      } else {
+        ungrouped.push(d);
+      }
+    });
+
+    let html = "";
+    groupMap.forEach((items, grp) => {
+      const folderKey = `${sectionKey}:${grp}`;
+      const isCollapsed = collapsedCourseFolders.has(folderKey);
+      const totCards = items.reduce((s, d) => s + (d.total_cards || 0), 0);
+      const totMast = items.reduce((s, d) => s + (d.mastered_cards || 0), 0);
+      const totLrn = items.reduce((s, d) => s + (d.learning_cards || 0), 0);
+      const pctM = Math.round((totMast / Math.max(1, totCards)) * 100);
+      const pctL = Math.round((totLrn / Math.max(1, totCards)) * 100);
+      const canManageFolder = items.some(d => isPersonal || d.can_edit);
+      const idsAttr = items.map(d => d.id).join(",");
+
+      html += `
+        <div class="course-folder-card">
+          <div class="course-folder-head">
+            <div class="course-folder-title-wrap">
+              <div class="course-folder-icon">📁</div>
+              <div style="min-width:0">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
+                  <h3 style="font-size:16px; font-weight:800">${esc(grp)}</h3>
+                  <span class="badge badge-violet">${items.length} ta fan</span>
+                  <span class="badge badge-muted">${totCards} savol · ${pctM}%</span>
+                </div>
+                <div class="progress-track" style="max-width:260px; margin-top:6px; height:5px">
+                  <div class="progress-fill-green" style="width:${pctM}%"></div>
+                  <div class="progress-fill-amber" style="width:${pctL}%"></div>
+                </div>
+              </div>
+            </div>
+            <div class="course-folder-actions">
+              ${items.length >= 2 ? `<button class="btn btn-violet btn-sm" data-folder-merge="${esc(idsAttr)}" data-folder-name="${esc(grp)}" title="Shu papkadagi barcha fanlarni 1 ta bazaga birlashtirish">🔀 Birlashtirish</button>` : ""}
+              ${canManageFolder ? `<button class="btn btn-outline btn-sm" data-folder-rename="${esc(grp)}" title="Guruh nomini tahrirlash">✎</button>` : ""}
+              <button class="btn btn-outline btn-sm" data-folder-toggle="${esc(folderKey)}">${isCollapsed ? "▸ Ochish" : "▾ Yig'ish"}</button>
+            </div>
+          </div>
+          <div class="deck-grid ${isCollapsed ? "hidden" : ""}">
+            ${items.map(d => renderDeckCardHTML(d, isPersonal)).join("")}
+          </div>
+        </div>
+      `;
+    });
+
+    if (ungrouped.length) {
+      html += `<div class="deck-grid">${ungrouped.map(d => renderDeckCardHTML(d, isPersonal)).join("")}</div>`;
+    }
+    return html;
+  }
+
+  function renderLibrarySections() {
+    const filteredPub = filterDecksList(publicDecks);
+    const filteredMy = filterDecksList(myDecks);
+
+    $("pubDecksCount").textContent = `${filteredPub.length} ta baza`;
+    $("publicDecksGrid").innerHTML = filteredPub.length
+      ? renderGroupedDeckCollection(filteredPub, false, "pub")
+      : `<div class="card" style="color:var(--muted); font-size:13px">${publicDecks.length ? "Qidiruv bo'yicha umumiy baza topilmadi." : "Hozircha umumiy bazalar yo'q."}</div>`;
+
+    const showMy = Boolean(currentUser && myDecks.length > 0);
+    $("myDecksSection").classList.toggle("hidden", !showMy);
+    $("myDecksGrid").innerHTML = filteredMy.length
+      ? renderGroupedDeckCollection(filteredMy, true, "my")
+      : (showMy ? `<div class="card" style="color:var(--muted); font-size:13px">Qidiruv bo'yicha shaxsiy baza topilmadi.</div>` : "");
+
+    syncBulkDockUI();
+    bindLibraryDeckEvents();
+  }
+
+  function bindLibraryDeckEvents() {
     document.querySelectorAll("[data-open-deck]").forEach(btn => {
       btn.addEventListener("click", () => openDeck(Number(btn.getAttribute("data-open-deck"))));
     });
+    document.querySelectorAll("[data-edit-deck]").forEach(btn => {
+      btn.addEventListener("click", e => {
+        e.stopPropagation();
+        openDeckEditModal(Number(btn.getAttribute("data-edit-deck")));
+      });
+    });
+    document.querySelectorAll("[data-share-deck]").forEach(btn => {
+      btn.addEventListener("click", e => {
+        e.stopPropagation();
+        const did = Number(btn.getAttribute("data-share-deck"));
+        const d = myDecks.concat(publicDecks).find(x => x.id === did);
+        if (d) {
+          shareOrCopyUrl(d.title, `${window.location.origin}/?share=${d.share_code}`);
+        }
+      });
+    });
     document.querySelectorAll("[data-del-deck]").forEach(btn => {
-      btn.addEventListener("click", async (e) => {
+      btn.addEventListener("click", async e => {
         e.stopPropagation();
         const id = Number(btn.getAttribute("data-del-deck"));
         const yes = await uiConfirm("Ushbu bazani butunlay o'chirmoqchimisiz?", "Bazani o'chirish");
         if (!yes) return;
         const { data: res } = await api(`/api/decks/${id}`, { method: "DELETE" });
         if (res.ok) {
+          selectedDeckIds.delete(id);
           showToast("🗑 Baza o'chirildi.");
           loadLibraryDecks();
+        }
+      });
+    });
+    document.querySelectorAll("[data-pick-deck]").forEach(chk => {
+      chk.addEventListener("change", () => {
+        const id = Number(chk.getAttribute("data-pick-deck"));
+        if (chk.checked) selectedDeckIds.add(id);
+        else selectedDeckIds.delete(id);
+        const cardEl = chk.closest(".deck-card");
+        if (cardEl) cardEl.classList.toggle("selected-deck", chk.checked);
+        syncBulkDockUI();
+      });
+    });
+    document.querySelectorAll("[data-folder-toggle]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const k = btn.getAttribute("data-folder-toggle");
+        if (collapsedCourseFolders.has(k)) collapsedCourseFolders.delete(k);
+        else collapsedCourseFolders.add(k);
+        renderLibrarySections();
+      });
+    });
+    document.querySelectorAll("[data-folder-merge]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const ids = (btn.getAttribute("data-folder-merge") || "").split(",").map(Number).filter(Boolean);
+        const grp = btn.getAttribute("data-folder-name") || "";
+        openGroupDecksModal(ids, "merge", grp);
+      });
+    });
+    document.querySelectorAll("[data-folder-rename]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const oldGrp = btn.getAttribute("data-folder-rename") || "";
+        const nextGrp = await uiPrompt(`"${oldGrp}" papkasining yangi nomini kiriting (yoki guruhdan chiqarish uchun bo'sh qoldiring):`, oldGrp);
+        if (nextGrp === null) return;
+        const { data } = await api("/api/decks/rename-group", {
+          method: "POST",
+          body: JSON.stringify({ old_group: oldGrp, new_group: nextGrp.trim() }),
+        });
+        if (data.ok) {
+          showToast(nextGrp.trim() ? `✓ Papka "${nextGrp.trim()}" ga o'zgartirildi!` : "✓ Papka olib tashlandi.");
+          loadLibraryDecks();
+        } else {
+          showToast(data.error || "Xatolik");
         }
       });
     });
@@ -719,28 +1019,38 @@
     const pctM = Math.round((mast / total) * 100);
     const pctL = Math.round((lrn / total) * 100);
     const imgBadge = d.image_cards > 0
-      ? `<span class="badge badge-sky">🖼 ${d.image_cards} rasmli</span>`
+      ? `<span class="badge badge-sky">🖼 ${d.image_cards}</span>`
       : "";
+    const groupBadge = (d.group_name || "").trim()
+      ? `<span class="badge badge-violet">📁 ${esc(d.group_name)}</span>`
+      : "";
+    const accent = deckAccentGradient(d.subject, d.group_name);
+    const isChecked = selectedDeckIds.has(d.id);
 
     return `
-      <div class="deck-card">
+      <div class="deck-card ${isChecked ? "selected-deck" : ""}" style="--deck-accent: ${accent}">
         <div>
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px; flex-wrap:wrap">
-            <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap">
-              <span class="badge badge-primary">${esc(d.subject || "Umumiy")}</span>
-              ${imgBadge}
+          <div class="deck-card-top">
+            <div style="min-width:0; flex:1">
+              <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap; margin-bottom:8px">
+                ${groupBadge}
+                <span class="badge badge-primary">${esc(d.subject || "Umumiy")}</span>
+                ${imgBadge}
+              </div>
+              <h3 style="font-size:15.5px; font-weight:800; line-height:1.35; margin-bottom:5px">${esc(d.title)}</h3>
+              ${d.description ? `<p style="font-size:12px; color:var(--muted); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden">${esc(d.description)}</p>` : ""}
             </div>
-            <span class="badge badge-muted">${d.total_topics} mavzu · ${d.total_cards} savol</span>
+            <div style="display:flex; flex-direction:column; align-items:flex-end; gap:6px; flex-shrink:0">
+              ${deckSelectMode ? `<input type="checkbox" class="deck-select-chk" data-pick-deck="${d.id}" ${isChecked ? "checked" : ""} />` : buildProgressRingSVG(pctM)}
+            </div>
           </div>
-          <h3 style="font-size:15.5px; font-weight:800; line-height:1.35; margin-bottom:6px">${esc(d.title)}</h3>
-          ${d.description ? `<p style="font-size:12px; color:var(--muted)">${esc(d.description)}</p>` : ""}
         </div>
 
         <div style="display:flex; flex-direction:column; gap:10px">
           <div>
-            <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); margin-bottom:4px">
-              <span>Yodlandi: ${mast}/${d.total_cards}</span>
-              <span>${pctM}%</span>
+            <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); margin-bottom:5px">
+              <span>${d.total_topics} mavzu · ${d.total_cards} savol</span>
+              <span style="color:var(--green); font-weight:700">${mast}/${d.total_cards} yodlandi</span>
             </div>
             <div class="progress-track">
               <div class="progress-fill-green" style="width:${pctM}%"></div>
@@ -748,9 +1058,11 @@
             </div>
           </div>
 
-          <div style="display:flex; gap:8px">
+          <div style="display:flex; gap:6px; align-items:center">
             <button class="btn btn-primary" style="flex:1" data-open-deck="${d.id}">🚀 Boshlash</button>
-            ${(isPersonal || d.can_edit) ? `<button class="btn btn-danger" data-del-deck="${d.id}" title="O'chirish">🗑</button>` : ""}
+            <button class="btn btn-outline btn-icon" data-share-deck="${d.id}" title="Ulashish">🔗</button>
+            ${(isPersonal || d.can_edit) ? `<button class="btn btn-outline btn-icon" data-edit-deck="${d.id}" title="Bazani tahrirlash">✎</button>` : ""}
+            ${(isPersonal || d.can_edit) ? `<button class="btn btn-danger btn-icon" data-del-deck="${d.id}" title="O'chirish">🗑</button>` : ""}
           </div>
         </div>
       </div>
@@ -777,6 +1089,9 @@
     if (myRank) {
       myBanner.classList.remove("hidden");
       myBanner.innerHTML = `Sizning o'rningiz: <b>#${myRank.rank}</b> · Yodlangan: <b>${myRank.mastered} ta</b> (<b>${myRank.xp} XP</b>)`;
+      $("kpiTotalMastered").textContent = String(myRank.mastered);
+      $("kpiTotalXp").textContent = String(myRank.xp);
+      $("kpiTotalXp").setAttribute("data-from-lb", "1");
     } else if (currentUser) {
       myBanner.classList.remove("hidden");
       myBanner.innerHTML = `Reytingga kirish uchun birinchi kartochkani yodlang! 🚀`;
@@ -939,9 +1254,13 @@
 
     $("studyDeckTitle").textContent = payload.deck.title;
     $("studyDeckSubject").textContent = payload.deck.subject || "Umumiy";
+    const grp = (payload.deck.group_name || "").trim();
+    $("studyDeckGroupBadge").textContent = grp ? `📁 ${grp}` : "";
+    $("studyDeckGroupBadge").classList.toggle("hidden", !grp);
     const imgMeta = payload.deck.image_cards > 0 ? ` · 🖼 ${payload.deck.image_cards} rasmli` : "";
     $("studyDeckMeta").textContent = `${payload.topics.length} mavzu · ${payload.cards.length} savol${imgMeta}`;
 
+    $("btnStudyEditDeck").classList.toggle("hidden", !payload.deck.can_edit);
     $("btnAddCardToDeck").classList.toggle("hidden", !payload.deck.can_edit);
     $("btnAnkiAddImgEmpty").classList.toggle("hidden", !payload.deck.can_edit);
     updateDeckAiButtonUI();
@@ -1908,12 +2227,16 @@
     $("upPhotoStep").classList.toggle("hidden", tab !== "photo");
   }
 
-  function openUploadModal(initialTab = "doc") {
+  function openUploadModal(initialTab = "doc", appendDeckObj = null) {
     if (!currentUser) {
       openAuthModal(true);
       showToast("Baza yoki rasm yuklash uchun 3 soniyada ro'yxatdan o'ting!");
       return;
     }
+    appendTargetDeckId = appendDeckObj ? Number(appendDeckObj.id) : 0;
+    $("uploadModalTitle").textContent = appendDeckObj
+      ? `➕ Bazaga qo'shimcha savol qo'shish: ${appendDeckObj.title}`
+      : "➕ Yangi Test yoki Rasmli Baza Yaratish";
     pendingUploadFile = null;
     pendingScannedPdf = null;
     photoDrafts = [];
@@ -1922,7 +2245,9 @@
     $("inpPhotoStudioFiles").value = "";
     $("inpPhotoCameraFile").value = "";
     $("inpDeckTitle").value = "";
+    $("inpDeckGroup").value = "";
     $("inpDeckSubject").value = "";
+    renderQuickCourseChips("upGroupQuickChips", "inpDeckGroup");
     $("dropZoneLabel").textContent = ".docx, .pdf yoki .txt faylni tanlang (yoki shu yerga tashlang)";
     $("pdfScanPromptBox").classList.add("hidden");
     $("upErr1").classList.add("hidden");
@@ -2735,12 +3060,16 @@
       <b>${previewTopicsPayload.length} ta</b> mavzuga ajratildi.
     `;
 
-    if (!$("inpDeckTitle").value) {
+    const isAppend = appendTargetDeckId > 0;
+    $("upStep2MetaFields").classList.toggle("hidden", isAppend);
+    $("upGroupQuickChips").classList.toggle("hidden", isAppend);
+    if (!isAppend && !$("inpDeckTitle").value) {
       $("inpDeckTitle").value = pendingUploadFile
         ? pendingUploadFile.name.replace(/\.(docx?|pdf|txt)$/i, "")
         : (images > 0 ? "Rasmli test bazam" : "Mening yangi bazam");
     }
-    $("admPublicToggleWrap").classList.toggle("hidden", !(currentUser && currentUser.is_admin));
+    $("admPublicToggleWrap").classList.toggle("hidden", isAppend || !(currentUser && currentUser.is_admin));
+    if (!isAppend) renderQuickCourseChips("upGroupQuickChips", "inpDeckGroup");
 
     $("upTopicsPreviewList").innerHTML = previewTopicsPayload.map((t, idx) => {
       const imgCnt = (t.cards || []).filter(c => cardHasAnyImage(c)).length;
@@ -2770,10 +3099,31 @@
     btn.disabled = true;
     btn.textContent = "⏳ Saqlanmoqda...";
 
+    if (appendTargetDeckId > 0) {
+      const targetId = appendTargetDeckId;
+      const { data } = await api(`/api/decks/${targetId}/append`, {
+        method: "POST",
+        body: JSON.stringify({ topics: previewTopicsPayload }),
+      });
+      btn.disabled = false;
+      btn.textContent = "✓ Saqlash va Yodlashni boshlash";
+      if (!data.ok) {
+        showToast(data.error || "Qo'shishda xatolik");
+        return;
+      }
+      appendTargetDeckId = 0;
+      $("modalUpload").classList.add("hidden");
+      showToast(`🎉 Bazaga ${data.added_cards} ta savol qo'shildi!`);
+      await loadLibraryDecks();
+      openDeck(targetId);
+      return;
+    }
+
     const { data } = await api("/api/baza/save", {
       method: "POST",
       body: JSON.stringify({
         title: $("inpDeckTitle").value.trim() || "Mening bazam",
+        group_name: $("inpDeckGroup").value.trim(),
         subject: $("inpDeckSubject").value.trim() || "Umumiy",
         format: previewFormatName,
         is_public: currentUser && currentUser.is_admin ? $("chkMakePublic").checked : false,
@@ -2791,6 +3141,315 @@
 
     $("modalUpload").classList.add("hidden");
     showToast("🎉 Baza saqlandi! Yodlashni boshlaymiz.");
+    await loadLibraryDecks();
+    openDeck(data.deck.id);
+  }
+
+  // ------------------------------------------------------------------
+  // Edit Deck / Manba & Topics Manager (#modalDeckEdit)
+  // ------------------------------------------------------------------
+  async function openDeckEditModal(deckId) {
+    if (!currentUser) {
+      openAuthModal(false);
+      return;
+    }
+    const { data } = await api(`/api/decks/${deckId}`);
+    if (!data.ok || !data.deck) {
+      showToast(data.error || "Bazani ochib bo'lmadi.");
+      return;
+    }
+    if (!data.deck.can_edit) {
+      showToast("Bu bazani faqat muallif yoki Admin tahrirlay oladi.");
+      return;
+    }
+
+    editingDeckData = { deck: data.deck, topics: data.topics || [] };
+    $("deckEditModalHeading").textContent = `✎ Tahrirlash: ${data.deck.title}`;
+    $("inpEditDeckTitle").value = data.deck.title || "";
+    $("inpEditDeckGroup").value = data.deck.group_name || "";
+    $("inpEditDeckSubject").value = data.deck.subject || "";
+    $("inpEditDeckDesc").value = data.deck.description || "";
+    $("editDeckPublicWrap").classList.toggle("hidden", !(currentUser && currentUser.is_admin));
+    $("chkEditDeckPublic").checked = Boolean(data.deck.is_public);
+    renderQuickCourseChips("editDeckGroupChips", "inpEditDeckGroup");
+    renderEditDeckTopicsList();
+    $("modalDeckEdit").classList.remove("hidden");
+  }
+
+  function renderEditDeckTopicsList() {
+    if (!editingDeckData) return;
+    const topics = editingDeckData.topics || [];
+    $("editDeckTopicsCount").textContent = `${topics.length} ta`;
+    const listEl = $("editDeckTopicsList");
+    if (!topics.length) {
+      listEl.innerHTML = `<div style="font-size:12.5px; color:var(--muted); padding:10px">Mavzular qolmadi.</div>`;
+      return;
+    }
+    listEl.innerHTML = topics.map(t => `
+      <div style="display:flex; align-items:center; gap:6px" data-et-row="${t.id}">
+        <input class="input" data-et-inp="${t.id}" value="${esc(t.title)}" style="flex:1; padding:7px 10px" />
+        <span class="badge badge-muted" style="flex-shrink:0">${t.card_count || 0}</span>
+        <button class="btn btn-primary btn-sm" data-et-save="${t.id}" title="Mavzu nomini saqlash">💾</button>
+        <button class="btn btn-danger btn-sm" data-et-del="${t.id}" title="Mavzuni va uning savollarini o'chirish">🗑</button>
+      </div>
+    `).join("");
+
+    listEl.querySelectorAll("[data-et-save]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const tid = Number(btn.getAttribute("data-et-save"));
+        const inp = listEl.querySelector(`[data-et-inp="${tid}"]`);
+        const nextTitle = inp ? inp.value.trim() : "";
+        if (!nextTitle) return;
+        const { data } = await api(`/api/topics/${tid}`, {
+          method: "PATCH",
+          body: JSON.stringify({ title: nextTitle }),
+        });
+        if (data.ok) {
+          const tObj = editingDeckData.topics.find(x => x.id === tid);
+          if (tObj) tObj.title = nextTitle;
+          if (activeDeckData && activeDeckData.deck.id === editingDeckData.deck.id) {
+            const at = activeDeckData.topics.find(x => x.id === tid);
+            if (at) at.title = nextTitle;
+            renderTopicsSidebar();
+          }
+          showToast("✓ Mavzu nomi saqlandi!");
+        }
+      });
+    });
+
+    listEl.querySelectorAll("[data-et-del]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const tid = Number(btn.getAttribute("data-et-del"));
+        const tObj = editingDeckData.topics.find(x => x.id === tid);
+        const cnt = tObj ? (tObj.card_count || 0) : 0;
+        const yes = await uiConfirm(`"${tObj ? tObj.title : "Mavzu"}" bo'limi va uning ${cnt} ta savoli o'chirilsinmi?`, "Mavzuni o'chirish");
+        if (!yes) return;
+        const { data } = await api(`/api/topics/${tid}`, { method: "DELETE" });
+        if (data.ok) {
+          editingDeckData.topics = editingDeckData.topics.filter(x => x.id !== tid);
+          renderEditDeckTopicsList();
+          await loadLibraryDecks();
+          if (activeDeckData && activeDeckData.deck.id === editingDeckData.deck.id) {
+            await openDeck(editingDeckData.deck.id, selectedTopicId === tid ? 0 : selectedTopicId);
+          }
+          showToast("🗑 Mavzu o'chirildi.");
+        }
+      });
+    });
+  }
+
+  async function saveDeckEditMetadata() {
+    if (!editingDeckData) return;
+    const title = $("inpEditDeckTitle").value.trim();
+    if (!title) {
+      showToast("Baza nomini kiriting.");
+      return;
+    }
+    const payload = {
+      title,
+      group_name: $("inpEditDeckGroup").value.trim(),
+      subject: $("inpEditDeckSubject").value.trim() || "Umumiy",
+      description: $("inpEditDeckDesc").value.trim(),
+    };
+    if (currentUser && currentUser.is_admin) {
+      payload.is_public = $("chkEditDeckPublic").checked;
+    }
+    const btn = $("btnSaveDeckMeta");
+    btn.disabled = true;
+    const { data } = await api(`/api/decks/${editingDeckData.deck.id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+    btn.disabled = false;
+    if (!data.ok) {
+      showToast(data.error || "Saqlashda xatolik");
+      return;
+    }
+    editingDeckData.deck = { ...editingDeckData.deck, ...data.deck };
+    $("deckEditModalHeading").textContent = `✎ Tahrirlash: ${editingDeckData.deck.title}`;
+    await loadLibraryDecks();
+    if (activeDeckData && activeDeckData.deck.id === editingDeckData.deck.id) {
+      activeDeckData.deck = { ...activeDeckData.deck, ...data.deck };
+      $("studyDeckTitle").textContent = activeDeckData.deck.title;
+      $("studyDeckSubject").textContent = activeDeckData.deck.subject || "Umumiy";
+      const grp = (activeDeckData.deck.group_name || "").trim();
+      $("studyDeckGroupBadge").textContent = grp ? `📁 ${grp}` : "";
+      $("studyDeckGroupBadge").classList.toggle("hidden", !grp);
+    }
+    showToast("💾 Baza ma'lumotlari saqlandi!");
+  }
+
+  // ------------------------------------------------------------------
+  // Group & Merge Studio (#modalGroupDecks)
+  // ------------------------------------------------------------------
+  function setOrganizeMode(mode) {
+    organizeActiveMode = mode;
+    document.querySelectorAll("[data-orgmode]").forEach(b => {
+      b.classList.toggle("active", b.getAttribute("data-orgmode") === mode);
+    });
+    $("orgTabGroup").classList.toggle("hidden", mode !== "group");
+    $("orgTabMerge").classList.toggle("hidden", mode !== "merge");
+  }
+
+  function updateMergeSuggestionsFromSelection() {
+    if (mergeTitleEditedManually) return;
+    const chosen = myDecks.concat(publicDecks).filter(d => organizeSelectedIds.has(d.id));
+    if (!chosen.length) {
+      $("inpMergeTitle").value = "";
+      return;
+    }
+    const grp = ($("inpMergeGroup").value || chosen.map(d => (d.group_name || "").trim()).find(Boolean) || "").trim();
+    if (grp && !$("inpMergeGroup").value) $("inpMergeGroup").value = grp;
+    const names = chosen.map(d => d.title.trim()).slice(0, 3).join(", ");
+    const suffix = chosen.length > 3 ? ` (+${chosen.length - 3})` : "";
+    $("inpMergeTitle").value = grp ? `${grp} — ${names}${suffix}` : `${names}${suffix}`;
+    if (!$("inpMergeSubject").value) {
+      $("inpMergeSubject").value = grp ? `${grp} fanlari` : "Birlashtirilgan fanlar";
+    }
+  }
+
+  function renderOrganizeDecksList() {
+    const q = ($("inpOrganizeFilter").value || "").trim().toLowerCase();
+    const allDecks = myDecks.concat(publicDecks);
+    const filtered = allDecks.filter(d => {
+      if (!q) return true;
+      return (d.title || "").toLowerCase().includes(q) || (d.subject || "").toLowerCase().includes(q) || (d.group_name || "").toLowerCase().includes(q);
+    });
+
+    $("orgSelectedCounter").textContent = `${organizeSelectedIds.size} ta tanlandi`;
+    const box = $("organizeDecksList");
+    if (!filtered.length) {
+      box.innerHTML = `<div style="font-size:12.5px; color:var(--muted); padding:10px">Bazalar topilmadi.</div>`;
+      return;
+    }
+    box.innerHTML = filtered.map(d => {
+      const checked = organizeSelectedIds.has(d.id);
+      const grp = (d.group_name || "").trim();
+      return `
+        <label class="organize-deck-row ${checked ? "checked" : ""}">
+          <div style="display:flex; align-items:center; gap:9px; min-width:0; flex:1">
+            <input type="checkbox" class="deck-select-chk" data-org-chk="${d.id}" ${checked ? "checked" : ""} />
+            <div style="min-width:0">
+              <div style="font-weight:700; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis">${esc(d.title)}</div>
+              <div style="font-size:11px; color:var(--muted)">
+                ${grp ? `📁 ${esc(grp)} · ` : ""}${esc(d.subject || "Umumiy")} · ${d.total_cards} savol${!d.can_edit ? " · 🌍 Umumiy" : ""}
+              </div>
+            </div>
+          </div>
+          <span class="badge badge-muted">${d.total_topics} mavzu</span>
+        </label>
+      `;
+    }).join("");
+
+    box.querySelectorAll("[data-org-chk]").forEach(chk => {
+      chk.addEventListener("change", () => {
+        const id = Number(chk.getAttribute("data-org-chk"));
+        if (chk.checked) organizeSelectedIds.add(id);
+        else organizeSelectedIds.delete(id);
+        const row = chk.closest(".organize-deck-row");
+        if (row) row.classList.toggle("checked", chk.checked);
+        $("orgSelectedCounter").textContent = `${organizeSelectedIds.size} ta tanlandi`;
+        updateMergeSuggestionsFromSelection();
+      });
+    });
+  }
+
+  function openGroupDecksModal(preselectedIds = [], mode = "group", defaultGroup = "") {
+    if (!currentUser) {
+      openAuthModal(true);
+      showToast("Bazalarni guruhlash uchun tizimga kiring!");
+      return;
+    }
+    const allDecks = myDecks.concat(publicDecks);
+    if (!allDecks.length) {
+      showToast("Avval kamida bitta baza yuklang.");
+      return;
+    }
+    organizeSelectedIds = new Set(preselectedIds.length ? preselectedIds : Array.from(selectedDeckIds));
+    mergeTitleEditedManually = false;
+    $("inpOrganizeFilter").value = "";
+    $("inpOrgGroupName").value = defaultGroup;
+    $("inpMergeGroup").value = defaultGroup;
+    $("inpMergeSubject").value = defaultGroup ? `${defaultGroup} fanlari` : "";
+    $("chkMergeDeleteOriginals").checked = false;
+    $("mergePublicWrap").classList.toggle("hidden", !(currentUser && currentUser.is_admin));
+    $("chkMergePublic").checked = false;
+    renderQuickCourseChips("orgGroupQuickChips", "inpOrgGroupName");
+    setOrganizeMode(mode);
+    renderOrganizeDecksList();
+    updateMergeSuggestionsFromSelection();
+    $("modalGroupDecks").classList.remove("hidden");
+  }
+
+  async function applyBulkGroupAction() {
+    const ids = Array.from(organizeSelectedIds);
+    if (!ids.length) {
+      showToast("Kamida bitta baza tanlang.");
+      return;
+    }
+    const groupName = $("inpOrgGroupName").value.trim();
+    const btn = $("btnApplyBulkGroup");
+    btn.disabled = true;
+    const { data } = await api("/api/decks/bulk-group", {
+      method: "POST",
+      body: JSON.stringify({ deck_ids: ids, group_name: groupName }),
+    });
+    btn.disabled = false;
+    if (!data.ok) {
+      showToast(data.error || "Guruhlashda xatolik");
+      return;
+    }
+    if (data.updated === 0) {
+      showToast("Faqat o'zingiz yaratgan bazalarni guruh papkasiga ko'chira olasiz (umumiylarini 🔀 Birlashtirish bilan nusxalab jamlang!).");
+      return;
+    }
+    $("modalGroupDecks").classList.add("hidden");
+    deckSelectMode = false;
+    selectedDeckIds.clear();
+    if (groupName) activeCourseFilter = groupName;
+    showToast(groupName ? `📁 ${data.updated} ta baza "${groupName}" guruhiga biriktirildi!` : `✓ ${data.updated} ta baza guruhdan chiqarildi.`);
+    await loadLibraryDecks();
+  }
+
+  async function applyMergeDecksAction() {
+    const ids = Array.from(organizeSelectedIds);
+    if (ids.length < 2) {
+      showToast("Bitta bazaga birlashtirish uchun kamida 2 ta baza tanlang.");
+      return;
+    }
+    const title = $("inpMergeTitle").value.trim();
+    const groupName = $("inpMergeGroup").value.trim();
+    const subject = $("inpMergeSubject").value.trim();
+    const delOrig = $("chkMergeDeleteOriginals").checked;
+    if (delOrig) {
+      const ok = await uiConfirm(`Birlashtirilgandan so'ng tanlangan o'zingizning ${ids.length} ta alohida bazalaringiz o'chirilsinmi?`, "Eskilarini o'chirish");
+      if (!ok) return;
+    }
+    const btn = $("btnApplyMergeDecks");
+    btn.disabled = true;
+    btn.textContent = "⏳ Birlashtirilmoqda...";
+    const { data } = await api("/api/decks/merge", {
+      method: "POST",
+      body: JSON.stringify({
+        deck_ids: ids,
+        title,
+        group_name: groupName,
+        subject,
+        delete_originals: delOrig,
+        is_public: currentUser && currentUser.is_admin ? $("chkMergePublic").checked : false,
+      }),
+    });
+    btn.disabled = false;
+    btn.textContent = "🔀 Tanlanganlarni Bitta Bazaga Birlashtirish";
+    if (!data.ok) {
+      showToast(data.error || "Birlashtirishda xatolik");
+      return;
+    }
+    $("modalGroupDecks").classList.add("hidden");
+    deckSelectMode = false;
+    selectedDeckIds.clear();
+    if (groupName) activeCourseFilter = groupName;
+    showToast(`🎉 Birlashgan "${data.deck.title}" bazasi yaratildi (${data.deck.total_cards} ta savol)!`);
     await loadLibraryDecks();
     openDeck(data.deck.id);
   }
@@ -3626,6 +4285,81 @@
     }
   });
 
+  // Library Search, Course Selection & Deck/Group Modals bindings
+  $("inpLibSearch").addEventListener("input", e => {
+    libSearchQuery = e.target.value || "";
+    renderLibrarySections();
+  });
+  $("btnToggleSelectMode").addEventListener("click", () => {
+    deckSelectMode = !deckSelectMode;
+    if (!deckSelectMode) selectedDeckIds.clear();
+    renderLibrarySections();
+  });
+  $("btnBulkCancelSelect").addEventListener("click", () => {
+    deckSelectMode = false;
+    selectedDeckIds.clear();
+    renderLibrarySections();
+  });
+  $("btnOpenOrganizeModal").addEventListener("click", () => openGroupDecksModal([], "group"));
+  $("btnBulkAssignGroup").addEventListener("click", () => openGroupDecksModal(Array.from(selectedDeckIds), "group"));
+  $("btnBulkMergeDecks").addEventListener("click", () => openGroupDecksModal(Array.from(selectedDeckIds), "merge"));
+
+  $("btnStudyEditDeck").addEventListener("click", () => {
+    if (activeDeckData && activeDeckData.deck) openDeckEditModal(activeDeckData.deck.id);
+  });
+  $("btnCloseDeckEdit").addEventListener("click", () => $("modalDeckEdit").classList.add("hidden"));
+  $("btnSaveDeckMeta").addEventListener("click", saveDeckEditMetadata);
+  $("btnEditDeckAppendFile").addEventListener("click", () => {
+    if (!editingDeckData) return;
+    const targetDeck = editingDeckData.deck;
+    $("modalDeckEdit").classList.add("hidden");
+    openUploadModal("doc", targetDeck);
+  });
+  $("btnOpenDeckFromEdit").addEventListener("click", () => {
+    if (!editingDeckData) return;
+    const did = editingDeckData.deck.id;
+    $("modalDeckEdit").classList.add("hidden");
+    openDeck(did);
+  });
+  $("btnDeleteDeckFromEdit").addEventListener("click", async () => {
+    if (!editingDeckData) return;
+    const did = editingDeckData.deck.id;
+    const yes = await uiConfirm(`"${editingDeckData.deck.title}" bazasi butunlay o'chirilsinmi?`, "Bazani o'chirish");
+    if (!yes) return;
+    const { data } = await api(`/api/decks/${did}`, { method: "DELETE" });
+    if (data.ok) {
+      $("modalDeckEdit").classList.add("hidden");
+      showToast("🗑 Baza o'chirildi.");
+      await loadLibraryDecks();
+      if (activeDeckData && activeDeckData.deck.id === did) {
+        activeDeckData = null;
+        switchMainView("library");
+      }
+    }
+  });
+
+  $("btnCloseGroupDecks").addEventListener("click", () => $("modalGroupDecks").classList.add("hidden"));
+  $("inpOrganizeFilter").addEventListener("input", renderOrganizeDecksList);
+  $("btnOrgSelectAll").addEventListener("click", () => {
+    myDecks.concat(publicDecks).forEach(d => organizeSelectedIds.add(d.id));
+    renderOrganizeDecksList();
+    updateMergeSuggestionsFromSelection();
+  });
+  $("btnOrgSelectClear").addEventListener("click", () => {
+    organizeSelectedIds.clear();
+    renderOrganizeDecksList();
+    updateMergeSuggestionsFromSelection();
+  });
+  document.querySelectorAll("[data-orgmode]").forEach(btn => {
+    btn.addEventListener("click", () => setOrganizeMode(btn.getAttribute("data-orgmode")));
+  });
+  $("inpMergeTitle").addEventListener("input", () => {
+    mergeTitleEditedManually = Boolean($("inpMergeTitle").value.trim());
+  });
+  $("inpMergeGroup").addEventListener("input", updateMergeSuggestionsFromSelection);
+  $("btnApplyBulkGroup").addEventListener("click", applyBulkGroupAction);
+  $("btnApplyMergeDecks").addEventListener("click", applyMergeDecksAction);
+
   // Auth modal bindings
   $("btnCloseAuth").addEventListener("click", () => $("modalAuth").classList.add("hidden"));
   $("tabAuthLogin").addEventListener("click", () => { isRegisterMode = false; syncAuthTabs(); });
@@ -3633,7 +4367,10 @@
   $("btnSubmitAuth").addEventListener("click", submitAuth);
 
   // Upload & Photo Studio bindings
-  $("btnCloseUpload").addEventListener("click", () => $("modalUpload").classList.add("hidden"));
+  $("btnCloseUpload").addEventListener("click", () => {
+    appendTargetDeckId = 0;
+    $("modalUpload").classList.add("hidden");
+  });
   document.querySelectorAll("[data-upsrc]").forEach(btn => {
     btn.addEventListener("click", () => setUploadSourceTab(btn.getAttribute("data-upsrc")));
   });
@@ -3992,7 +4729,7 @@
   document.addEventListener("keydown", e => {
     if ($("viewStudy").classList.contains("hidden")) return;
     if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
-    const anyModalOpen = ["modalUpload", "modalAuth", "modalPay", "modalCardEdit", "modalOcclusion", "modalReceiptZoom", "modalDialog"]
+    const anyModalOpen = ["modalUpload", "modalAuth", "modalPay", "modalCardEdit", "modalOcclusion", "modalReceiptZoom", "modalDialog", "modalDeckEdit", "modalGroupDecks"]
       .some(id => !$(id).classList.contains("hidden"));
     if (anyModalOpen) return;
 

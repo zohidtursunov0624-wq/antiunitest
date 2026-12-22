@@ -17,6 +17,7 @@ from ai_explain import batch_generate, extract_cards_from_image, generate_for_ca
 from database import (
     DB_LOCK,
     MEDIA_URL_RE,
+    append_topics_to_deck,
     create_session,
     ensure_db_ready,
     get_db,
@@ -26,6 +27,7 @@ from database import (
     get_settings,
     get_user_by_token,
     hash_password,
+    merge_decks_into_one,
     recalculate_deck_counts,
     save_deck_with_topics,
     save_media_bytes,
@@ -718,6 +720,7 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 return
             title = str(body.get("title") or "Mening bazam").strip()
             subject = str(body.get("subject") or "Umumiy").strip()
+            group_name = str(body.get("group_name") or "").strip()
             description = str(body.get("description") or "").strip()
             source_format = str(body.get("format") or "auto")
             want_public = bool(body.get("is_public")) and bool(user.get("is_admin"))
@@ -735,8 +738,108 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                 is_public=want_public,
                 source_format=source_format,
                 topics_payload=topics_payload,
+                group_name=group_name,
             )
             self._send_json(200, {"ok": True, "deck": saved})
+            return
+
+        if path == "/api/decks/bulk-group":
+            if not user:
+                self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
+                return
+            raw_ids = body.get("deck_ids") or []
+            deck_ids = [int(x) for x in raw_ids if str(x).isdigit() and int(x) > 0]
+            group_name = str(body.get("group_name") or "").strip()
+            if not deck_ids:
+                self._send_json(400, {"ok": False, "error": "Kamida bitta baza tanlang."})
+                return
+            updated_cnt = 0
+            with DB_LOCK:
+                db = get_db()
+                try:
+                    for did in deck_ids:
+                        drow = db.fetchone("SELECT id, owner_id FROM decks WHERE id = ?", (did,))
+                        if drow and (drow["owner_id"] == user["id"] or user.get("is_admin")):
+                            db.execute("UPDATE decks SET group_name = ? WHERE id = ?", (group_name, did))
+                            updated_cnt += 1
+                    db.commit()
+                finally:
+                    db.close()
+            self._send_json(200, {"ok": True, "updated": updated_cnt, "group_name": group_name})
+            return
+
+        if path == "/api/decks/rename-group":
+            if not user:
+                self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
+                return
+            old_group = str(body.get("old_group") or "").strip()
+            new_group = str(body.get("new_group") or "").strip()
+            if not old_group:
+                self._send_json(400, {"ok": False, "error": "Eski guruh nomini kiriting."})
+                return
+            with DB_LOCK:
+                db = get_db()
+                try:
+                    if user.get("is_admin"):
+                        db.execute("UPDATE decks SET group_name = ? WHERE group_name = ?", (new_group, old_group))
+                    else:
+                        db.execute(
+                            "UPDATE decks SET group_name = ? WHERE group_name = ? AND owner_id = ?",
+                            (new_group, old_group, user["id"]),
+                        )
+                    db.commit()
+                finally:
+                    db.close()
+            self._send_json(200, {"ok": True, "group_name": new_group})
+            return
+
+        if path == "/api/decks/merge":
+            if not user:
+                self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
+                return
+            raw_ids = body.get("deck_ids") or []
+            deck_ids = [int(x) for x in raw_ids if str(x).isdigit() and int(x) > 0]
+            try:
+                merged = merge_decks_into_one(
+                    actor_id=user["id"],
+                    deck_ids=deck_ids,
+                    title=str(body.get("title") or "").strip(),
+                    subject=str(body.get("subject") or "").strip(),
+                    group_name=str(body.get("group_name") or "").strip(),
+                    description=str(body.get("description") or "").strip(),
+                    is_public=bool(body.get("is_public")),
+                    delete_originals=bool(body.get("delete_originals")),
+                    is_admin=bool(user.get("is_admin")),
+                    is_paid=bool(user.get("is_paid")),
+                )
+            except LookupError as le:
+                self._send_json(404, {"ok": False, "error": str(le)})
+                return
+            except PermissionError as pe:
+                self._send_json(403, {"ok": False, "error": str(pe)})
+                return
+            self._send_json(200, {"ok": True, "deck": merged})
+            return
+
+        m_append = re.match(r"^/api/decks/(\d+)/append$", path)
+        if m_append:
+            if not user:
+                self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
+                return
+            did = int(m_append.group(1))
+            topics_payload = body.get("topics") or []
+            if not topics_payload or not isinstance(topics_payload, list):
+                self._send_json(400, {"ok": False, "error": "Qo'shish uchun savollar topilmadi."})
+                return
+            try:
+                res = append_topics_to_deck(did, user["id"], topics_payload, is_admin=bool(user.get("is_admin")))
+            except LookupError as le:
+                self._send_json(404, {"ok": False, "error": str(le)})
+                return
+            except PermissionError as pe:
+                self._send_json(403, {"ok": False, "error": str(pe)})
+                return
+            self._send_json(200, {"ok": True, **res})
             return
 
         m_add_cards = re.match(r"^/api/decks/(\d+)/cards$", path)
@@ -1076,6 +1179,38 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True})
             return
 
+        m_deck = re.match(r"^/api/decks/(\d+)$", path)
+        if m_deck:
+            did = int(m_deck.group(1))
+            with DB_LOCK:
+                db = get_db()
+                try:
+                    row = db.fetchone("SELECT * FROM decks WHERE id = ?", (did,))
+                    if not row:
+                        self._send_json(404, {"ok": False, "error": "Baza topilmadi."})
+                        return
+                    if row["owner_id"] != user["id"] and not user.get("is_admin"):
+                        self._send_json(403, {"ok": False, "error": "Faqat muallif yoki Admin tahrirlay oladi."})
+                        return
+                    new_title = str(body["title"]).strip() if "title" in body else row["title"]
+                    if not new_title:
+                        self._send_json(400, {"ok": False, "error": "Baza nomini kiriting."})
+                        return
+                    new_subject = (str(body["subject"]).strip() or "Umumiy") if "subject" in body else row["subject"]
+                    new_group = str(body["group_name"]).strip() if "group_name" in body else (row.get("group_name") or "")
+                    new_desc = str(body["description"]).strip() if "description" in body else (row.get("description") or "")
+                    new_pub = (1 if body["is_public"] else 0) if ("is_public" in body and user.get("is_admin")) else row["is_public"]
+                    db.execute(
+                        "UPDATE decks SET title = ?, subject = ?, group_name = ?, description = ?, is_public = ? WHERE id = ?",
+                        (new_title, new_subject, new_group, new_desc, new_pub, did),
+                    )
+                    updated = db.fetchone("SELECT * FROM decks WHERE id = ?", (did,))
+                    db.commit()
+                finally:
+                    db.close()
+            self._send_json(200, {"ok": True, "deck": updated})
+            return
+
         m_card = re.match(r"^/api/cards/(\d+)$", path)
         if m_card:
             self._handle_patch_card(int(m_card.group(1)), user, body)
@@ -1087,6 +1222,31 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
         user = self._current_user()
         if not user:
             self._send_json(401, {"ok": False, "error": "Avval tizimga kiring."})
+            return
+
+        m_topic = re.match(r"^/api/topics/(\d+)$", path)
+        if m_topic:
+            tid = int(m_topic.group(1))
+            with DB_LOCK:
+                db = get_db()
+                try:
+                    row = db.fetchone(
+                        "SELECT t.id, t.deck_id, d.owner_id FROM topics t JOIN decks d ON d.id = t.deck_id WHERE t.id = ?",
+                        (tid,),
+                    )
+                    if not row:
+                        self._send_json(404, {"ok": False, "error": "Mavzu topilmadi."})
+                        return
+                    if row["owner_id"] != user["id"] and not user.get("is_admin"):
+                        self._send_json(403, {"ok": False, "error": "Faqat muallif yoki Admin o'chira oladi."})
+                        return
+                    db.execute("DELETE FROM cards WHERE topic_id = ?", (tid,))
+                    db.execute("DELETE FROM topics WHERE id = ?", (tid,))
+                    recalculate_deck_counts(db, int(row["deck_id"]))
+                    db.commit()
+                finally:
+                    db.close()
+            self._send_json(200, {"ok": True})
             return
 
         m_deck = re.match(r"^/api/decks/(\d+)$", path)
@@ -1102,6 +1262,16 @@ class PlatformRequestHandler(BaseHTTPRequestHandler):
                     if row["owner_id"] != user["id"] and not user.get("is_admin"):
                         self._send_json(403, {"ok": False, "error": "Faqat muallif yoki Admin o'chira oladi."})
                         return
+                    # Detach any media files still referenced by merged/copied other decks
+                    media_rows = db.fetchall("SELECT id FROM media_files WHERE deck_id = ?", (did,))
+                    for mr in media_rows:
+                        url_token = f"%/api/media/{mr['id']}%"
+                        other_ref = db.fetchone(
+                            "SELECT id FROM cards WHERE deck_id != ? AND (image_url LIKE ? OR correct_json LIKE ? OR wrong_json LIKE ?) LIMIT 1",
+                            (did, url_token, url_token, url_token),
+                        )
+                        if other_ref:
+                            db.execute("UPDATE media_files SET deck_id = NULL WHERE id = ?", (mr["id"],))
                     db.execute("DELETE FROM decks WHERE id = ?", (did,))
                     db.commit()
                 finally:
